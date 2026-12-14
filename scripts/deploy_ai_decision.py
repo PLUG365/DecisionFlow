@@ -276,7 +276,71 @@ def build_ai_decision_flow_clientdata(connection_refs: dict[str, str], model_id:
         "Respond_success": {"type": "Response", "kind": "PowerApp", "runAfter": {"Update_application_ai_decision": ["Succeeded"]}, "inputs": {"statusCode": 200, "body": {"ok": "true", "applicationid": "@{triggerBody()?['text']}", "message": "AI decision generated."}, "schema": {"type": "object", "properties": {"ok": _response_text_output("ok"), "applicationid": _response_text_output("applicationid"), "message": _response_text_output("message")}, "additionalProperties": {}}}},
         "Respond_failure": {"type": "Response", "kind": "PowerApp", "runAfter": {"Run_AI_Prompt": ["Failed", "TimedOut"], "Update_application_ai_decision": ["Failed", "TimedOut"]}, "inputs": {"statusCode": 200, "body": {"ok": "false", "applicationid": "@{triggerBody()?['text']}", "message": "AI decision generation failed."}, "schema": {"type": "object", "properties": {"ok": _response_text_output("ok"), "applicationid": _response_text_output("applicationid"), "message": _response_text_output("message")}, "additionalProperties": {}}}},
     }
-    return _clientdata(_workflow_definition(actions=actions, triggers=triggers), connection_refs)
+    if os.getenv("DECISIONFLOW_APPROVAL_GROUPS") != "1":
+        return _clientdata(_workflow_definition(actions=actions, triggers=triggers), connection_refs)
+
+    # A shared summary must never expose an unrelated application's content,
+    # including through a legacy application being regenerated after migration.
+    del actions["List_similar_applications"], actions["List_recent_decisions"]
+    app = "outputs('Get_application')?['body/"
+    group = f"{app}_{prefix}_approvalgroupid_value']"
+    snapshot = f"{app}{prefix}_regulationsnapshot']"
+    actions["Get_application"]["inputs"]["parameters"]["$select"] += (
+        f",_{prefix}_approvalgroupid_value,{prefix}_regulationsnapshot,versionnumber,_createdby_value,_{prefix}_deciderid_value"
+    )
+    actions["Read_ai_caller"] = _openapi_action("ListRecords", {
+        "entityName": "systemusers", "$select": "systemuserid",
+        "$filter": "isdisabled eq false and Microsoft.Dynamics.CRM.EqualUserId(PropertyName='systemuserid')",
+    }, {"Get_application": ["Succeeded"]})
+    caller = "@body('Read_ai_caller')?['value']?[0]?['systemuserid']"
+    actions["Validate_ai_actor"] = {
+        "type": "If", "runAfter": {"Read_ai_caller": ["Succeeded"]},
+        "expression": {"and": [
+            {"equals": ["@length(body('Read_ai_caller')?['value'])", 1]},
+            {"or": [
+                {"equals": [caller, f"@{app}_createdby_value']"]},
+                {"and": [
+                    {"equals": [caller, f"@{app}_{prefix}_deciderid_value']"]},
+                    {"or": [{"equals": [f"@{app}{prefix}_stage']", stage]}
+                            for stage in (100000001, 100000004)]},
+                ]},
+            ]},
+        ]},
+        "actions": {},
+        "else": {"actions": {"Stop_forbidden": {"type": "Terminate", "inputs": {"runStatus": "Cancelled"}}}},
+    }
+    actions["List_category_regulation"]["runAfter"] = {"Validate_ai_actor": ["Succeeded"]}
+    prompt = actions["Build_prompt_inputs"]
+    prompt["runAfter"] = {"List_decision_options": ["Succeeded"]}
+    prompt["inputs"]["similarCases"] = "他案件は参照不可。similarCases は空配列にしてください。"
+    legacy = prompt["inputs"]["categoryRegulation"].removeprefix("@")
+    prompt["inputs"]["categoryRegulation"] = (
+        f"@if(or(empty({group}),equals({app}{prefix}_stage'],100000000)), {legacy}, if(empty({snapshot}), "
+        f"'規程未設定。適合判定は行わないでください。', concat('カテゴリ別レギュレーション: ', {snapshot})))"
+    )
+    # Use the canonical record GUID in queries, never raw text from Power Apps.
+    for name in ("List_messages", "List_resources"):
+        params = actions[name]["inputs"]["parameters"]
+        params["$filter"] = f"_{prefix}_applicationid_value eq @{{{app}{prefix}_applicationid']}}"
+    actions["Read_current_version"] = _openapi_action("GetItem", {
+        "entityName": f"{prefix}_applications",
+        "recordId": f"@{app}{prefix}_applicationid']",
+        "$select": "versionnumber",
+    }, {"Build_basis_json": ["Succeeded"]})
+    actions["Validate_unchanged"] = {
+        "type": "If", "runAfter": {"Read_current_version": ["Succeeded"]},
+        "expression": {"and": [
+            {"not": {"equals": [f"@{app}versionnumber']", None]}},
+            {"equals": [f"@{app}versionnumber']", "@outputs('Read_current_version')?['body/versionnumber']"]},
+        ]},
+        "actions": {},
+        "else": {"actions": {"Stop_stale_result": {"type": "Terminate", "inputs": {"runStatus": "Cancelled"}}}},
+    }
+    actions["Update_application_ai_decision"]["runAfter"] = {"Validate_unchanged": ["Succeeded"]}
+    definition = _workflow_definition(actions=actions, triggers=triggers)
+    result = json.loads(_clientdata(definition, connection_refs))
+    result["properties"]["connectionReferences"][DATAVERSE_CONNECTOR]["runtimeSource"] = "invoker"
+    return json.dumps(result, ensure_ascii=False)
 
 
 def _read_environment_id() -> str:

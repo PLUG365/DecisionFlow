@@ -33,6 +33,7 @@ SUBMITTED_STAGE = 100000001
 APPLICATION_SUBMITTED_FLOW_NAME = "Application_OnSubmitted"
 DECISION_CREATED_FLOW_NAME = "Decision_OnCreated"
 MENTION_CREATED_FLOW_NAME = "Mention_OnCreated"
+COMMENT_CREATED_FLOW_NAME = "Message_OnCreated"
 STALLED_REMINDER_FLOW_NAME = "Application_StalledReminder"
 OBSOLETE_NOTIFICATION_FLOW_NAMES = ["Application_OnCreatedSubmitted"]
 NOTIFICATION_FLOW_NAMES = [
@@ -45,6 +46,10 @@ NOTIFICATION_FLOW_NAMES = [
 TEAMS_GROUP_ID = os.environ.get("TEAMS_NOTIFICATION_GROUP_ID", "").strip()
 TEAMS_CHANNEL_ID = os.environ.get("TEAMS_NOTIFICATION_CHANNEL_ID", "").strip()
 ENABLE_TEAMS = bool(TEAMS_GROUP_ID and TEAMS_CHANNEL_ID)
+
+
+def _group_mode() -> bool:
+    return os.getenv("DECISIONFLOW_APPROVAL_GROUPS") == "1"
 
 # Deprecated compatibility hooks for unit tests. Notification links are resolved
 # from solution environment variables at flow runtime, not from .env.
@@ -521,7 +526,7 @@ def build_application_submitted_clientdata(connection_refs: dict[str, str], pref
             "else": {"actions": {}},
         }
     }
-    if ENABLE_TEAMS:
+    if ENABLE_TEAMS and not _group_mode():
         actions["If_submitted"]["actions"]["Post_to_Teams_channel"] = _post_teams_action(teams_body)
     triggers = _dataverse_trigger(
         "When_application_created_or_updated",
@@ -630,7 +635,15 @@ def build_decision_created_clientdata(connection_refs: dict[str, str], prefix: s
             prefix,
         ),
     }
-    if ENABLE_TEAMS:
+    if _group_mode():
+        # Grouped decisions are already finalized by the synchronous plugin.
+        actions["Get_application"]["inputs"]["parameters"]["$select"] += f",_{prefix}_approvalgroupid_value"
+        for name in ("If_application_stage_needs_update", "Clear_submitted_at_if_returned_to_draft"):
+            actions[name]["expression"] = {"and": [
+                {"equals": [f"@empty(outputs('Get_application')?['body/_{prefix}_approvalgroupid_value'])", True]},
+                actions[name]["expression"],
+            ]}
+    elif ENABLE_TEAMS:
         actions["Post_to_Teams_channel"] = _post_teams_action(
             teams_body,
             {"Notify_participants": ["Succeeded"]},
@@ -639,7 +652,119 @@ def build_decision_created_clientdata(connection_refs: dict[str, str], prefix: s
     return _clientdata(_workflow_definition(actions=actions, triggers=triggers), connection_refs)
 
 
+def build_comment_created_clientdata(connection_refs: dict[str, str], prefix: str = PREFIX) -> str:
+    return _comment_notifications(connection_refs, prefix, mention=False)
+
+
+def _comment_notifications(connection_refs: dict[str, str], p: str, *, mention: bool) -> str:
+    """Both triggers use the same message/recipient key, even when racing."""
+    trigger = f"triggerOutputs()?['body/_{p}_messageid_value']" if mention else f"triggerOutputs()?['body/{p}_messageid']"
+    message = "outputs('Get_message')?['body/"
+    app_id = f"{message}_{p}_applicationid_value']"
+    creator = "_createdby_value"
+    assigned = f"_{p}_deciderid_value"
+    group = f"_{p}_approvalgroupid_value"
+    fields = f"{creator},{assigned},{group},{p}_stage"
+    actions = {
+        "Get_message": _get_record_action(
+            f"{p}_messages", "@" + trigger,
+            f"{p}_messageid,_{p}_applicationid_value,{creator},{p}_kind",
+        ),
+    }
+    after = {"Get_message": ["Succeeded"]}
+    if mention:
+        recipients = f"@createArray(triggerOutputs()?['body/_{p}_targetuserid_value'])"
+    else:
+        actions["Get_application"] = _get_record_action(f"{p}_applications", "@" + app_id, fields, after)
+        actions["List_participants"] = _list_records_action(
+            f"{p}_participants", f"_{p}_applicationid_value eq @{{{app_id}}} and statecode eq 0",
+            f"_{p}_userid_value", after,
+        )
+        actions["Participant_ids"] = {
+            "type": "Select", "runAfter": {"List_participants": ["Succeeded"]},
+            "inputs": {"from": "@body('List_participants')?['value']", "select": f"@item()?['_{p}_userid_value']"},
+        }
+        recipients = (
+            f"@union(body('Participant_ids'),createArray(outputs('Get_application')?['body/{creator}'],"
+            f"outputs('Get_application')?['body/{assigned}']))"
+        )
+        after = {"Get_application": ["Succeeded"], "Participant_ids": ["Succeeded"]}
+    actions["Valid_recipients"] = {
+        "type": "Query", "runAfter": after,
+        "inputs": {"from": recipients, "where": "@not(empty(item()))"},
+    }
+    actor = "items('For_each_recipient')"
+    current = "outputs('Read_current_application')?['body/"
+    group_id = f"coalesce({current}{group}'], '00000000-0000-0000-0000-000000000000')"
+    loop = {
+        "Read_current_application": _get_record_action(f"{p}_applications", "@" + app_id, fields),
+        "Read_recipient": _get_record_action("systemusers", "@" + actor, "internalemailaddress,isdisabled"),
+        "List_current_participation": _list_records_action(
+            f"{p}_participants", f"_{p}_applicationid_value eq @{{{app_id}}} and _{p}_userid_value eq @{{{actor}}} and statecode eq 0",
+            f"{p}_participantid",
+        ),
+        "List_approval_groups": _list_records_action(
+            f"{p}_approvalgroups", f"{p}_approvalgroupid eq @{{{group_id}}} and statecode eq 0", assigned,
+            {"Read_current_application": ["Succeeded"]},
+        ),
+        "List_approval_members": _list_records_action(
+            f"{p}_approvalmembers", f"{group} eq @{{{group_id}}} and _{p}_userid_value eq @{{{actor}}} and statecode eq 0",
+            f"{p}_approvalmemberid", {"Read_current_application": ["Succeeded"]},
+        ),
+    }
+    assigned_user = {"equals": ["@" + actor, f"@{current}{assigned}']"]}
+    group_allowed = [
+        {"or": [{"equals": [f"@{current}{p}_stage']", code]} for code in (100000001, 100000004)]},
+        {"greater": ["@length(body('List_approval_groups')?['value'])", 0]},
+        {"or": [
+            {"greater": ["@length(body('List_approval_members')?['value'])", 0]},
+            {"equals": ["@" + actor, f"@body('List_approval_groups')?['value']?[0]?['{assigned}']"]},
+        ]},
+    ]
+    if not mention:
+        group_allowed.append(assigned_user)
+    email = "outputs('Read_recipient')?['body/internalemailaddress']"
+    condition = {"and": [
+        {"equals": [f"@{message}{p}_kind']", 100000000]},
+        {"not": {"equals": ["@" + actor, f"@{message}{creator}']"]}},
+        {"equals": ["@outputs('Read_recipient')?['body/isdisabled']", False]},
+        {"equals": [f"@empty({email})", False]},
+        {"or": [
+            {"equals": ["@" + actor, f"@{current}{creator}']"]},
+            {"greater": ["@length(body('List_current_participation')?['value'])", 0]},
+            {"and": [{"equals": [f"@empty({current}{group}'])", True]}, assigned_user]},
+            {"and": group_allowed},
+        ]},
+    ]}
+    # Claim first, never resend automatically on ambiguous Outlook failures.
+    # Only a generic notice leaves Dataverse. No title, body or other recipients.
+    claim = _update_record_action(f"{p}_commentdeliveries", "", {
+        f"{p}_name": f"@toLower(concat({message}{p}_messageid'], '-', {actor}))",
+    })
+    claim["inputs"]["host"]["operationId"] = "CreateRecord"
+    del claim["inputs"]["parameters"]["recordId"]
+    send = _send_email_action(
+        "@" + email, "【DecisionFlow】会話に新しい投稿があります",
+        "DecisionFlow で申請の会話をご確認ください。", {"Claim_delivery": ["Succeeded"]},
+    )
+    send["inputs"]["retryPolicy"] = {"type": "none"}
+    loop["If_can_receive"] = {
+        "type": "If", "runAfter": {name: ["Succeeded"] for name in loop},
+        "expression": condition, "actions": {"Claim_delivery": claim, "Send_comment": send},
+        "else": {"actions": {}},
+    }
+    actions["For_each_recipient"] = {
+        "type": "Foreach", "foreach": "@union(body('Valid_recipients'),body('Valid_recipients'))",
+        "actions": loop, "runAfter": {"Valid_recipients": ["Succeeded"]},
+    }
+    entity = "mention" if mention else "message"
+    triggers = _dataverse_trigger(f"When_{entity}_created", 1, f"{p}_{entity}")
+    return _clientdata(_workflow_definition(actions, triggers), connection_refs)
+
+
 def build_mention_created_clientdata(connection_refs: dict[str, str], prefix: str = PREFIX) -> str:
+    if _group_mode():
+        return _comment_notifications(connection_refs, prefix, mention=True)
     subject = "@{concat('【DecisionFlow】メンションされました: ', outputs('Get_application')?['body/ds_name'])}"
     body = _html(
         "メンションされました",
@@ -773,7 +898,7 @@ def build_stalled_reminder_clientdata(connection_refs: dict[str, str], prefix: s
             },
         },
     }
-    if ENABLE_TEAMS:
+    if ENABLE_TEAMS and not _group_mode():
         actions[foreach_name]["actions"]["If_stalled_and_has_decider"]["actions"]["Post_to_Teams_channel"] = _post_teams_action(
             teams_body,
             {"If_decider_has_email": ["Succeeded"]},
@@ -1027,7 +1152,8 @@ def start_deployed_flows(environment_id: str, deployed: dict[str, str]) -> bool:
 
 def get_existing_notification_flows() -> dict[str, str]:
     names_filter = " or ".join(
-        f"name eq '{_escape_odata_string(name)}'" for name in NOTIFICATION_FLOW_NAMES
+        f"name eq '{_escape_odata_string(name)}'" for name in
+        NOTIFICATION_FLOW_NAMES + ([COMMENT_CREATED_FLOW_NAME] if _group_mode() else [])
     )
     result = api_get(
         "workflows?"
@@ -1055,6 +1181,10 @@ def main() -> None:
     print(f"Teams channel enabled: {ENABLE_TEAMS}")
     print("=" * 72)
 
+    if _group_mode():
+        from scripts.comment_delivery_key import delivery_key_active
+        if not delivery_key_active(api_get, PREFIX):
+            raise RuntimeError("通知の重複防止キーが有効になっていません。")
     environment_id = _read_environment_id()
     if args.start_existing:
         print("\n=== Start existing notification flows ===")
@@ -1112,6 +1242,11 @@ def main() -> None:
             build_stalled_reminder_clientdata(connection_refs, PREFIX),
         ),
     }
+    if _group_mode():
+        flows[COMMENT_CREATED_FLOW_NAME] = (
+            "投稿後、投稿者を除く起票者・担当判断者・関係者へ通知する。",
+            build_comment_created_clientdata(connection_refs, PREFIX),
+        )
     deployed: dict[str, str] = {}
     all_active = True
     for flow_name, (description, clientdata) in flows.items():

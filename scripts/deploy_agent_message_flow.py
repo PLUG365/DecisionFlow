@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -209,7 +210,93 @@ def build_post_application_message_clientdata() -> str:
         ),
     }
 
-    return clientdata(workflow_definition(actions, triggers))
+    if os.getenv("DECISIONFLOW_APPROVAL_GROUPS") != "1":
+        return clientdata(workflow_definition(actions, triggers))
+
+    # Never use the flow owner's identity to post as a group member. The
+    # Dataverse write guard must independently check the authenticated caller.
+    group = f"{_APPLICATION}?['_{PREFIX}_approvalgroupid_value']"
+    stage = f"@{_APPLICATION}?['{PREFIX}_stage']"
+    group_id = f"coalesce({group}, '00000000-0000-0000-0000-000000000000')"
+    app_params = actions["List_application"]["inputs"]["parameters"]
+    app_params["$select"] += f",_{PREFIX}_approvalgroupid_value,{PREFIX}_stage"
+    # Resolve only the signed-in Dataverse user. Actor hints from the topic
+    # cannot authorize an action on behalf of somebody else.
+    actions["List_current_user"]["inputs"]["parameters"]["$filter"] = (
+        "isdisabled eq false and Microsoft.Dynamics.CRM.EqualUserId(PropertyName='systemuserid')"
+    )
+    for gate_name, lookup in (("Validate_user_found", "List_current_user"),
+                              ("Validate_application_found", "List_application")):
+        actions[gate_name]["expression"] = {
+            "equals": [f"@length(outputs('{lookup}')?['body/value'])", 1]
+        }
+    # The agent flow must not silently post using the connection owner's identity.
+    caller = "first(body('List_current_user')?['value'])"
+    equal_id = (
+        f"@if(empty(triggerBody()?['actorAadObjectId']),"
+        f"equals(toLower(coalesce({caller}?['domainname'],'')),toLower(triggerBody()?['actorUpn'])),"
+        f"equals(toLower(coalesce({caller}?['azureactivedirectoryobjectid'],'')),"
+        f"toLower(triggerBody()?['actorAadObjectId'])))"
+    )
+    actions["Validate_user_found"]["expression"] = {"and": [
+        actions["Validate_user_found"]["expression"],
+        {"equals": ["@empty(triggerBody()?['actorUpn'])", False]},
+        {"equals": [equal_id, True]},
+    ]}
+    # Bind all subsequent queries to the validated application row.
+    app_id = f"{_APPLICATION}?['{PREFIX}_applicationid']"
+    actions["Validate_application_found"]["expression"] = {"and": [
+        actions["Validate_application_found"]["expression"],
+        {"equals": [
+            f"@toLower(coalesce({app_id},''))",
+            "@toLower(triggerBody()?['applicationId'])",
+        ]},
+    ]}
+    for name, field in (("List_actor_participation", "$filter"), ("Create_message", "item")):
+        params = actions[name]["inputs"]["parameters"]
+        target = params if field == "$filter" else params["item"]
+        key = field if field == "$filter" else f"{PREFIX}_applicationid@odata.bind"
+        target[key] = target[key].replace("triggerBody()?['applicationId']", app_id)
+    participant_params = actions["List_actor_participation"]["inputs"]["parameters"]
+    participant_params["$filter"] = participant_params["$filter"].replace(
+        "@concat('", "@concat('statecode eq 0 and "
+    )
+    actions["Create_message"]["inputs"]["retryPolicy"] = {"type": "none"}
+    actions["List_approval_groups"] = list_records_action(
+        f"{PREFIX}_approvalgroups",
+        f"@concat('statecode eq 0 and {PREFIX}_approvalgroupid eq ', {group_id})",
+        f"{PREFIX}_approvalgroupid,_{PREFIX}_deciderid_value",
+        {"List_actor_participation": ["Succeeded"]},
+    )
+    actions["List_approval_members"] = list_records_action(
+        f"{PREFIX}_approvalmembers",
+        f"@concat('statecode eq 0 and _{PREFIX}_approvalgroupid_value eq ', {group_id}, "
+        f"' and _{PREFIX}_userid_value eq ', {_ACTOR_ID})",
+        f"{PREFIX}_approvalmemberid",
+        {"List_approval_groups": ["Succeeded"]},
+    )
+    gate = actions["Validate_actor_is_participant"]
+    gate["runAfter"] = {"List_approval_members": ["Succeeded"]}
+    participant, assigned, creator = gate["expression"]["or"]
+    gate["expression"] = {"or": [
+        creator, participant,
+        {"and": [{"equals": [f"@empty({group})", True]}, assigned]},
+        {"and": [
+            {"or": [{"equals": [stage, value]} for value in (100000001, 100000004)]},
+            {"equals": ["@length(outputs('List_approval_groups')?['body/value'])", 1]},
+            {"or": [
+                {"greater": ["@length(outputs('List_approval_members')?['body/value'])", 0]},
+                {"equals": [
+                    f"@outputs('List_approval_groups')?['body/value']?[0]?['_{PREFIX}_deciderid_value']",
+                    f"@{_ACTOR_ID}",
+                ]},
+            ]},
+        ]},
+    ]}
+    result = json.loads(clientdata(workflow_definition(actions, triggers)))
+    for ref in result["properties"]["connectionReferences"].values():
+        ref["runtimeSource"] = "invoker"
+    return json.dumps(result, ensure_ascii=False)
 
 
 def main() -> int:

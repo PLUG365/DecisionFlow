@@ -41,6 +41,14 @@ TABLE_LOGICAL_NAMES = [
 ]
 
 
+GROUP_MODE = os.getenv("DECISIONFLOW_APPROVAL_GROUPS") == "1"
+if GROUP_MODE:
+    from approval_schema import group_privileges
+    TABLE_LOGICAL_NAMES.extend(f"{PREFIX}_{entity}" for entity in (
+        "approvalgroup", "approvalmember", "commentdelivery"
+    ))
+
+
 def table_defaults(**overrides: str | None) -> dict[str, str | None]:
     values: dict[str, str | None] = {verb: None for verb in TABLE_VERBS}
     values.update(overrides)
@@ -160,7 +168,7 @@ def privileges_for_table(role_def: dict[str, Any], table_logical_name: str) -> d
     table_privileges = role_def.get("table_privileges", {})
     values = dict(table_privileges.get("*", table_defaults()))
     values.update(table_privileges.get(table_logical_name, {}))
-    return values
+    return group_privileges(role_def['name'], table_logical_name, values, PREFIX) if GROUP_MODE else values
 
 
 def get_root_business_unit() -> str:

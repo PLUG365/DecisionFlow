@@ -37,6 +37,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   useAddParticipantWithMention,
   useApplication,
+  useDecisionFlowData,
   useApplications,
   useCategories,
   queryKeys,
@@ -121,6 +122,8 @@ import {
 import { useDecisionDraft } from "@/hooks/use-decision-draft";
 import { getOperationErrorMessage } from "@/lib/operation-error";
 import { useNotification } from "@/hooks/use-notification";
+import { getApprovalAccess, getCommentRecipients } from "@/lib/approval-access";
+import { ApplicationStage, ParticipantRole } from "@/types/decisionflow";
 
 const timelineDotClassName: Record<TimelineEventType, string> = {
   created: "bg-slate-400",
@@ -184,11 +187,18 @@ export default function ApplicationDetailPage() {
   const { data: delegationHistories } = useDelegationHistories(id);
   const { data: isDecider = false } = useIsDecider();
   const { data: isApplicant = false } = useIsApplicant();
-  /**
-   * 関連資料の作成は `ds_Applicant` / `ds_Admin` だけが持つ。判定は
-   * `canManageApplicationResources` の1箇所にあり、横断ページと同じものを使う。
-   */
-  const canManageResources = canManageApplicationResources({
+  const { systemUserId, isLoading: isIdentityLoading } = useCurrentSystemUser();
+  const { data: flowData } = useDecisionFlowData();
+  const groupId = normalizeGuid(application?._ds_approvalgroupid_value);
+  const group = groupId
+    ? flowData?.approvalGroups?.find(item => normalizeGuid(item.ds_approvalgroupid) === groupId)
+    : undefined;
+  const accessInput = useMemo(() => application && groupId ? {
+    application, participants, currentSystemUserId: systemUserId, approverIds: group?.approverIds ?? [],
+  } : undefined, [application, groupId, group, participants, systemUserId]);
+  const access = accessInput && getApprovalAccess(accessInput);
+  const canManagePeople = access?.canManageParticipants ?? true;
+  const canManageResources = access?.canAddResource ?? canManageApplicationResources({
     isAdmin,
     isApplicant,
   });
@@ -203,7 +213,6 @@ export default function ApplicationDetailPage() {
    */
   const canReadDelegationHistory = isDecider || isAdmin;
   const { data: decisionOptions = [] } = useDecisionOptions();
-  const { systemUserId } = useCurrentSystemUser();
   const createMessage = useCreateMessage();
   const createMention = useCreateMention();
   const createDecision = useCreateDecision();
@@ -273,6 +282,9 @@ export default function ApplicationDetailPage() {
     [participants],
   );
   const mentionTargetUserIds = useMemo(() => {
+    if (accessInput) {
+      return new Set(getCommentRecipients(accessInput, accessInput.approverIds));
+    }
     const userIds = new Set<string>();
     const creatorId = normalizeGuid(application?._createdby_value);
     const deciderId = normalizeGuid(application?._ds_deciderid_value);
@@ -286,6 +298,7 @@ export default function ApplicationDetailPage() {
     });
     return userIds;
   }, [
+    accessInput,
     application?._createdby_value,
     application?._ds_deciderid_value,
     participants,
@@ -312,7 +325,10 @@ export default function ApplicationDetailPage() {
       value: user.systemuserid,
       label: user.fullname || user.internalemailaddress || "名前なし",
     }));
-  const delegationDeciderOptions = deciders
+  const delegationDeciderOptions = (accessInput ? users : deciders)
+    .filter(user => !accessInput || accessInput.approverIds.some(
+      approver => normalizeGuid(approver) === normalizeGuid(user.systemuserid),
+    ))
     .filter(
       (user) =>
         normalizeGuid(user.systemuserid) !==
@@ -419,6 +435,14 @@ export default function ApplicationDetailPage() {
    */
   useEffect(() => {
     setIsResourceFormOpen(false);
+    // Keep unsent messages, recipients, and membership changes scoped to one application.
+    setMessageBody("");
+    setMentionTargetUserId("");
+    setIsParticipantFormOpen(false);
+    setParticipantUserId("");
+    setParticipantToDelete(null);
+    setIsDelegationFormOpen(false);
+    setRequestedDeciderId("");
   }, [id]);
 
   /**
@@ -520,7 +544,7 @@ export default function ApplicationDetailPage() {
     queryClient,
   ]);
 
-  if (isApplicationLoading) {
+  if (isApplicationLoading || (groupId && isIdentityLoading)) {
     return (
       <div className="flex min-h-[400px] items-center justify-center">
         <div className="flex flex-col items-center gap-2">
@@ -531,7 +555,7 @@ export default function ApplicationDetailPage() {
     );
   }
 
-  if (!application) {
+  if (!application || access?.canRead === false) {
     return (
       <div className="space-y-4">
         <Button variant="outline" onClick={() => navigate(-1)}>
@@ -562,16 +586,20 @@ export default function ApplicationDetailPage() {
   const selectedCategory = application._ds_categoryid_value
     ? categoryMap.get(application._ds_categoryid_value)
     : undefined;
+  const useSubmittedRegulation = Boolean(groupId) && stage !== ApplicationStage.Draft;
+  const regulation = useSubmittedRegulation
+    ? application.ds_regulationsnapshot
+    : selectedCategory?.ds_regulationtext;
   const decisionRecord = buildDecisionRecord({
     application,
     decisions,
     decisionOptions,
   });
-  const canDecide = canDecideApplication({
+  const canDecide = access?.canDecide ?? canDecideApplication({
     application,
     currentSystemUserId: systemUserId,
   });
-  const canReassign = canReassignApplication({
+  const canReassign = (access?.canChangeDecider ?? true) && canReassignApplication({
     application,
     currentSystemUserId: systemUserId,
     isAdmin,
@@ -586,7 +614,7 @@ export default function ApplicationDetailPage() {
   const aiDecisionBasis = parseAiDecisionBasis(application.ds_aidecisionbasis);
 
   const handleGenerateAiDecision = () => {
-    if (!id) return;
+    if (!id || access?.canRunAiCheck === false) return;
     runAiPreCheck.mutate(id, {
       onSuccess: () => toast.success("AI判断を更新しました"),
       onError: (error) =>
@@ -597,7 +625,11 @@ export default function ApplicationDetailPage() {
   };
 
   const handleCreateMessage = () => {
-    if (!messageBody.trim() || !id) return;
+    if (!messageBody.trim() || !id || access?.canPost === false) return;
+    if (access && mentionTargetUserId && !mentionTargetOptions.some(option => option.value === mentionTargetUserId)) {
+      toast.error("通知先を選び直してください。");
+      return;
+    }
     const mentionValidation = mentionTargetUserId
       ? validateMentionInput({ targetUserId: mentionTargetUserId })
       : { valid: true, fieldErrors: {} };
@@ -703,6 +735,7 @@ export default function ApplicationDetailPage() {
   };
 
   const handleAddParticipant = () => {
+    if (!canManagePeople) return;
     if (!id || !systemUserId) return;
     if (!participantUserId.trim()) {
       toast.error("ユーザーを選択してください");
@@ -736,7 +769,9 @@ export default function ApplicationDetailPage() {
   };
 
   const handleDeleteParticipant = () => {
-    if (!participantToDelete) return;
+    if (!participantToDelete || !canManagePeople) return;
+    if (access && (participantToDelete.ds_role !== ParticipantRole.Contributor ||
+        normalizeGuid(participantToDelete._ds_applicationid_value) !== normalizeGuid(id))) return;
     if (
       !participantToDelete._ds_applicationid_value ||
       !participantToDelete._ds_userid_value
@@ -765,6 +800,10 @@ export default function ApplicationDetailPage() {
 
   const handleRequestDelegation = () => {
     if (!id || !requestedDeciderId || !canReassign) return;
+    if (access && !delegationDeciderOptions.some(option => option.value === requestedDeciderId)) {
+      toast.error("判断者を選び直してください。");
+      return;
+    }
     requestDelegation.mutate(
       {
         applicationId: id,
@@ -879,6 +918,7 @@ export default function ApplicationDetailPage() {
             {deciderName && (
               <Badge variant="outline">判断者: {deciderName}</Badge>
             )}
+            {group && <Badge variant="outline">申請先: {group.ds_name}</Badge>}
           </div>
         </div>
         <div className="flex shrink-0 gap-2 print:hidden">
@@ -1102,11 +1142,12 @@ export default function ApplicationDetailPage() {
                 </div>
                 <div className="sm:col-span-2">
                   <span className="text-muted-foreground">
-                    レギュレーション
+                    {useSubmittedRegulation ? "提出時のレギュレーション" : "レギュレーション"}
                   </span>
                   <p className="whitespace-pre-wrap leading-6">
-                    {selectedCategory?.ds_regulationtext?.trim() ||
-                      "このカテゴリにはレギュレーションが未設定です。"}
+                    {regulation?.trim() || (useSubmittedRegulation
+                      ? "提出時のレギュレーションは記録されていません。"
+                      : "このカテゴリにはレギュレーションが未設定です。")}
                   </p>
                 </div>
               </div>
@@ -1251,8 +1292,8 @@ export default function ApplicationDetailPage() {
                     <Label>メンション先（任意）</Label>
                     {mentionTargetOptions.length === 0 ? (
                       <div className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                        この申請にはまだ自分以外の関係者がいません。
-                        <Button
+                        通知できる相手がいません。
+                        {canManagePeople && <Button
                           type="button"
                           variant="link"
                           className="h-auto p-0 pl-1 text-xs"
@@ -1266,7 +1307,7 @@ export default function ApplicationDetailPage() {
                           }
                         >
                           関係者タブで追加する
-                        </Button>
+                        </Button>}
                       </div>
                     ) : (
                       <Combobox
@@ -1337,7 +1378,7 @@ export default function ApplicationDetailPage() {
         </TabsContent>
 
         <TabsContent value="people" className="space-y-3">
-          <div className="flex justify-end">
+          {canManagePeople && <div className="flex justify-end">
             <Button
               variant="outline"
               size="sm"
@@ -1346,7 +1387,7 @@ export default function ApplicationDetailPage() {
               <UserPlus className="mr-2 h-4 w-4" />
               関係者を追加
             </Button>
-          </div>
+          </div>}
           {participants.map((participant) => (
             <Card key={participant.ds_participantid}>
               <CardContent className="flex items-center justify-between p-4">
@@ -1362,7 +1403,7 @@ export default function ApplicationDetailPage() {
                       : ""}
                   </p>
                 </div>
-                <Button
+                {canManagePeople && (!access || participant.ds_role === ParticipantRole.Contributor) && <Button
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8"
@@ -1371,7 +1412,7 @@ export default function ApplicationDetailPage() {
                   aria-label="関係者を削除"
                 >
                   <Trash2 className="h-4 w-4 text-destructive" />
-                </Button>
+                </Button>}
               </CardContent>
             </Card>
           ))}
@@ -1495,7 +1536,7 @@ export default function ApplicationDetailPage() {
                     size="sm"
                     onClick={handleGenerateAiDecision}
                     disabled={
-                      !canRefreshAiDecisionFromDecisionTab(
+                      access?.canRunAiCheck === false || !canRefreshAiDecisionFromDecisionTab(
                         stage,
                         runAiPreCheck.isPending,
                       )
@@ -1599,7 +1640,7 @@ export default function ApplicationDetailPage() {
       </Tabs>
 
       <FormModal
-        open={isDelegationFormOpen}
+        open={canReassign && isDelegationFormOpen}
         onOpenChange={(open) => {
           setIsDelegationFormOpen(open);
           if (!open) setRequestedDeciderId("");
@@ -1626,13 +1667,13 @@ export default function ApplicationDetailPage() {
 
       {/* 申請は選択済みで固定する。横断ページと同じモーダルを使い回している。 */}
       <ResourceFormModal
-        open={isResourceFormOpen}
+        open={canManageResources && isResourceFormOpen}
         onOpenChange={setIsResourceFormOpen}
         fixedApplicationId={id}
       />
 
       <FormModal
-        open={isParticipantFormOpen}
+        open={canManagePeople && isParticipantFormOpen}
         onOpenChange={(open) => {
           setIsParticipantFormOpen(open);
           if (!open) resetParticipantForm();
@@ -1658,7 +1699,7 @@ export default function ApplicationDetailPage() {
       </FormModal>
 
       <ConfirmDialog
-        open={Boolean(participantToDelete)}
+        open={canManagePeople && Boolean(participantToDelete)}
         onOpenChange={(open) => {
           if (!open) setParticipantToDelete(null);
         }}

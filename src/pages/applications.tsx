@@ -1,3 +1,5 @@
+import { GroupPicker } from "@/components/group-picker";
+import { groupsEnabled, eligiblePatterns, validateRoute } from "@/lib/approval-groups";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Info, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
@@ -23,6 +25,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   useApplications,
+  useDecisionFlowData,
   useCategories,
   useCreateApplication,
   useCurrentSystemUser,
@@ -100,6 +103,11 @@ export default function ApplicationsPage() {
     useState<Application | null>(null);
   const [formName, setFormName] = useState("");
   const [formBody, setFormBody] = useState("");
+  const {data: flowData} = useDecisionFlowData();
+  const approvalGroups = flowData?.approvalGroups ?? [];
+  const [groupId, setGroupId] = useState("");
+  const groupForm = groupsEnabled && (!editingApplication || !!editingApplication._ds_approvalgroupid_value);
+  const group = approvalGroups.find(g => g.ds_approvalgroupid === groupId);
   const [formCategoryId, setFormCategoryId] = useState("");
   const [formDeciderId, setFormDeciderId] = useState("");
   const [formDueDate, setFormDueDate] = useState("");
@@ -156,7 +164,11 @@ export default function ApplicationsPage() {
   );
 
   const columns: TableColumn<ApplicationRow>[] = [
-    { key: "ds_name", label: "タイトル", sortable: true },
+    { key: "ds_name", label: "タイトル", sortable: true,
+      render: (item) => {
+        const destination = approvalGroups.find(g => g.ds_approvalgroupid === item._ds_approvalgroupid_value);
+        return <>{item.ds_name}{destination && <div className="text-sm text-muted-foreground">{destination.ds_name}</div>}</>;
+      } },
     {
       key: "ds_stage",
       label: "ステージ",
@@ -290,7 +302,8 @@ export default function ApplicationsPage() {
     value: String(stage),
     label: stageMeta[stage].label,
   }));
-  const categoryOptions = categories.map((category) => ({
+  const patterns = eligiblePatterns(categories, groupForm ? groupId : "");
+  const categoryOptions = patterns.map((category) => ({
     value: category.ds_categoryid,
     label: category.ds_name,
   }));
@@ -310,7 +323,7 @@ export default function ApplicationsPage() {
   const aiResultDialogConfig = aiResultDialog
     ? getAiResultDialogConfig(aiResultDialog.mode)
     : null;
-  const userOptions = deciders
+  const userOptions = (groupForm ? users.filter(u => group?.approverIds.includes(u.systemuserid)) : deciders)
     .filter((user) => Boolean(user.azureactivedirectoryobjectid?.trim()))
     .map((user) => ({
       value: user.systemuserid,
@@ -319,6 +332,7 @@ export default function ApplicationsPage() {
 
   const resetForm = () => {
     setEditingApplication(null);
+    setGroupId("");
     setFormName("");
     setFormBody("");
     setFormCategoryId("");
@@ -335,6 +349,7 @@ export default function ApplicationsPage() {
 
   const openEdit = (application: Application) => {
     setEditingApplication(application);
+    setGroupId(application._ds_approvalgroupid_value ?? "");
     setFormName(application.ds_name ?? "");
     setFormBody(application.ds_body ?? "");
     setFormCategoryId(application._ds_categoryid_value ?? "");
@@ -359,11 +374,16 @@ export default function ApplicationsPage() {
       stage === ApplicationStage.Submitted
         ? (editingApplication?.ds_submittedat ?? new Date().toISOString())
         : null,
+    ...(groupForm ? { _ds_approvalgroupid_value: groupId } : {}),
     _ds_categoryid_value: formCategoryId || undefined,
     _ds_deciderid_value: formDeciderId || undefined,
   });
 
   const validateForm = (stage: ApplicationStageValue) => {
+    if (groupForm) {
+      const error = validateRoute(approvalGroups, categories, groupId, formDeciderId, formCategoryId);
+      if (error) { toast.error(error); return false; }
+    }
     const validation = validateApplicationInput({
       name: formName,
       body: formBody,
@@ -680,6 +700,15 @@ export default function ApplicationsPage() {
         isSaving={isSaving}
       >
         <div className="space-y-6">
+          {groupForm && <GroupPicker groups={approvalGroups} categories={categories} value={groupId}
+            onChange={id => {
+              if (groupId === id) return;
+              setGroupId(id);
+              const options = eligiblePatterns(categories,id);
+              setFormCategoryId(options.length === 1 ? options[0].ds_categoryid : "");
+              setFormDeciderId(approvalGroups.find(g => g.ds_approvalgroupid === id)?._ds_deciderid_value ?? "");
+              setIsRegulationDialogOpen(false);
+            }} />}
           <FormSection title="基本情報">
             <div className="space-y-2">
               <Label htmlFor="application-title">タイトル *</Label>
@@ -722,7 +751,7 @@ export default function ApplicationsPage() {
             <FormColumns columns={2}>
               <div className="space-y-2">
                 <Label>
-                  カテゴリ
+                  {groupForm ? "申請パターン" : "カテゴリ"}
                   {shouldRequireCategoryForSubmission(categories) ? " *" : ""}
                 </Label>
                 <Combobox
@@ -732,9 +761,10 @@ export default function ApplicationsPage() {
                     setFormCategoryId(value);
                     setIsRegulationDialogOpen(false);
                   }}
-                  placeholder="カテゴリを選択"
+                  placeholder={groupForm ? "申請パターンを選択" : "カテゴリを選択"}
                   searchPlaceholder="カテゴリを検索"
                 />
+                {groupForm && formCategoryId && !selectedCategoryRegulationInfo && <p className="text-sm">規程未設定</p>}
                 {selectedCategoryRegulationInfo && (
                   <Button
                     type="button"

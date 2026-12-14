@@ -68,6 +68,7 @@ export type SystemUser = {
 };
 
 export type Category = {
+  _ds_approvalgroupid_value?: string;
   ds_categoryid: string;
   ds_name: string;
   ds_description?: string;
@@ -84,6 +85,8 @@ export type DecisionOption = {
 };
 
 export type Application = {
+  _ds_approvalgroupid_value?: string;
+  ds_regulationsnapshot?: string;
   ds_applicationid: string;
   ds_name: string;
   ds_body?: string;
@@ -192,6 +195,7 @@ export type DelegationHistoryFetch =
 
 export type DecisionFlowData = {
   applications: Application[];
+  approvalGroups?: ApprovalGroup[];
   categories: Category[];
   decisionOptions: DecisionOption[];
   messages: Message[];
@@ -202,3 +206,11 @@ export type DecisionFlowData = {
   users: SystemUser[];
   delegationHistories: DelegationHistoryFetch;
 };
+
+export interface ApprovalGroup {
+  ds_approvalgroupid: string;
+  ds_name: string;
+  ds_description?: string;
+  _ds_deciderid_value: string;
+  approverIds: string[];
+}

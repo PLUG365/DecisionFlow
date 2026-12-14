@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { ApplicationStage as Stage, ParticipantRole } from "@/types/decisionflow";
+import {
+  canDeleteOwnResource,
+  getApprovalAccess,
+  getCommentRecipients,
+  type ApprovalAccessInput,
+} from "./approval-access";
+
+function context(currentSystemUserId: string | null, stage: ApprovalAccessInput["application"]["ds_stage"] = Stage.Submitted): ApprovalAccessInput {
+  return {
+    currentSystemUserId,
+    application: {
+      ds_applicationid: "a", ds_name: "A", ds_stage: stage,
+      _createdby_value: "owner", _ds_deciderid_value: "lead",
+    },
+    participants: [
+      { ds_name: "C", ds_participantid: "1", _ds_applicationid_value: "A", _ds_userid_value: "guest", ds_role: ParticipantRole.Contributor },
+      { ds_name: "B", ds_participantid: "2", _ds_applicationid_value: "b", _ds_userid_value: "other", ds_role: ParticipantRole.Contributor },
+      { ds_name: "D", ds_participantid: "3", _ds_applicationid_value: "a", _ds_userid_value: "lead", ds_role: ParticipantRole.Decider },
+    ],
+    approverIds: ["LEAD", "peer", "observer"],
+  };
+}
+
+describe("approval group access", () => {
+  it.each([
+    ["owner", true, false],
+    ["guest", false, false],
+    ["peer", false, false],
+    ["lead", true, true],
+  ] as const)("G3/G7/G9 submitted application for %s", (actor, manager, assigned) => {
+    expect(getApprovalAccess(context(actor))).toEqual({
+      canRead: true, canAskAi: true, canDraftComment: true,
+      canPost: true, canMention: true, canAddResource: true,
+      canEdit: false, canSubmit: false, canManageParticipants: manager,
+      canChangeDecider: assigned, canRunAiCheck: manager, canDecide: assigned,
+    });
+  });
+
+  it.each(["other", "", " ", null])("G3/G4 denies unrelated or missing identity %s", actor => {
+    expect(Object.values(getApprovalAccess(context(actor))).some(Boolean)).toBe(false);
+  });
+
+  it("G2 keeps draft private even if the assignee has an auto-created participant row", () => {
+    for (const actor of ["lead", "peer"]) {
+      expect(getApprovalAccess(context(actor, Stage.Draft)).canRead).toBe(false);
+    }
+    expect(getApprovalAccess(context("guest", Stage.Draft)).canRead).toBe(true);
+    expect(getApprovalAccess(context("owner", Stage.Draft))).toMatchObject({
+      canEdit: true, canSubmit: true, canChangeDecider: true,
+    });
+  });
+
+  it("G5 distinguishes loss of membership from explicit sharing", () => {
+    const input = { ...context("lead"), approverIds: [] };
+    expect(getApprovalAccess(input).canRead).toBe(false);
+    const shared = { ...input, participants: input.participants.map(p => ({ ...p, ds_role: ParticipantRole.Contributor })) };
+    expect(getApprovalAccess(shared)).toMatchObject({ canAskAi: true, canPost: true, canDecide: false });
+    expect(getApprovalAccess({ ...shared, participants: [] }).canAskAi).toBe(false);
+  });
+
+  it("G7/G9 retains discussion after decision without reopening the decision", () => {
+    for (const actor of ["owner", "lead", "peer", "guest"]) {
+      expect(getApprovalAccess(context(actor, Stage.Decided))).toMatchObject({
+        canPost: true, canAddResource: true, canAskAi: true, canEdit: false,
+        canDecide: false, canChangeDecider: false, canRunAiCheck: false,
+      });
+    }
+  });
+
+  it("G8 excludes author and inaccessible targets, deduplicates mentions and skips silent peers", () => {
+    expect(getCommentRecipients(context("OWNER"), ["PEER", "peer", "guest", "other", "owner"]).sort())
+      .toEqual(["guest", "lead", "peer"]);
+    expect(getCommentRecipients(context("other"), ["guest"])).toEqual([]);
+    expect(getCommentRecipients(context("owner", Stage.Draft), ["peer"])).toEqual(["guest"]);
+    expect(getCommentRecipients({ ...context("owner"), approverIds: [] }, ["lead"])).toEqual(["guest"]);
+  });
+
+  it("G9 checks resource ownership and parent application together", () => {
+    const resource = { _ds_applicationid_value: "a", _createdby_value: "peer" };
+    expect(canDeleteOwnResource(context("PEER"), resource)).toBe(true);
+    expect(canDeleteOwnResource(context("owner"), resource)).toBe(false);
+    expect(canDeleteOwnResource(context("peer"), { ...resource, _ds_applicationid_value: "b" })).toBe(false);
+    expect(canDeleteOwnResource({ ...context("peer"), approverIds: [] }, resource)).toBe(false);
+  });
+});

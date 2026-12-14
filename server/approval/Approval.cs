@@ -1,0 +1,469 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Crm.Sdk.Messages;
+using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.Query;
+
+namespace DecisionFlow
+{
+    internal sealed class Policy
+    {
+        internal const int Draft = 100000000, Submitted = 100000001, Decided = 100000004;
+        internal readonly bool Read, Manage, Decide;
+        private readonly int stage;
+        private readonly bool author;
+
+        public Policy(int stage, bool author, bool participant, bool member, bool assigned)
+        {
+            Require(stage == Draft || stage == Submitted || stage == Decided);
+            this.stage = stage;
+            this.author = author;
+            Manage = author || (member && assigned && stage != Draft);
+            Decide = member && assigned && stage == Submitted;
+            Read = author || participant || (member && stage != Draft);
+        }
+
+        internal bool DeleteResource(bool own) { return Read && own; }
+
+        internal static void Require(bool ok)
+        {
+            if (!ok) throw new InvalidPluginExecutionException("The action is not allowed for this application.");
+        }
+
+        internal static readonly string[] Fields = {
+            "ds_name", "ds_body", "ds_duedate", "ds_categoryid", "ds_deciderid",
+            "ds_stage", "ds_submittedat", "ds_approvalgroupid"
+        };
+        internal static readonly string[] AI = {
+            "ds_aiapplicationsummary", "ds_aiconversationsummary", "ds_aidecisionoptiontext",
+            "ds_aidecisioncomment", "ds_aidecisionbasis", "ds_aidecisionupdatedat"
+        };
+
+        internal void Edit(int next, IEnumerable<string> keys)
+        {
+            if (keys.All(AI.Contains)) { Require(Manage && stage != Decided); return; }
+            if (stage == Draft && next == Draft) { Require(author && keys.All(Fields.Contains)); return; }
+            if (stage == Submitted && next == Submitted) {
+                Require(Decide && keys.All(k => k == "ds_deciderid"));
+                return;
+            }
+            Require(author && ((stage == Draft && next == Submitted) ||
+                               (stage == Submitted && next == Draft)) &&
+                keys.All(k => k == "ds_stage" || k == "ds_submittedat"));
+        }
+    }
+
+    // Synchronous steps only. Each invocation owns its own service and context.
+    public sealed class Approval : IPlugin
+    {
+        public void Execute(IServiceProvider provider)
+        {
+            var context = (IPluginExecutionContext)provider.GetService(typeof(IPluginExecutionContext));
+            var factory = (IOrganizationServiceFactory)provider.GetService(typeof(IOrganizationServiceFactory));
+            Policy.Require(context.IsInTransaction && context.Mode == 0 &&
+                           (context.Stage == 20 || context.Stage == 40));
+            new Operation(context, factory.CreateOrganizationService(null)).Execute();
+        }
+    }
+
+    internal sealed class Operation
+    {
+        const string App = "ds_application", Group = "ds_approvalgroup", Member = "ds_approvalmember",
+            Participant = "ds_participant", Message = "ds_message", Mention = "ds_mention",
+            Resource = "ds_applicationresource", Decision = "ds_decision", Category = "ds_category",
+            TeamId = "ds_accessteamid", Decider = "ds_deciderid", User = "ds_userid",
+            LockColumn = "ds_accesslock", Snapshot = "ds_regulationsnapshot",
+            Internal = "DecisionFlow.Internal", Saved = "DecisionFlow.Previous";
+        readonly IPluginExecutionContext c;
+        readonly IOrganizationService db;
+        readonly Entity change;
+        readonly string table;
+        readonly Guid actor;
+        readonly bool create, delete, before;
+
+        public Operation(IPluginExecutionContext context, IOrganizationService service)
+        {
+            c = context;
+            db = service;
+            table = c.PrimaryEntityName;
+            actor = c.InitiatingUserId;
+            create = c.MessageName == "Create";
+            delete = c.MessageName == "Delete";
+            before = c.Stage == 20;
+            Policy.Require(create || delete || c.MessageName == "Update");
+            change = delete ? new Entity(table, c.PrimaryEntityId) : (Entity)c.InputParameters["Target"];
+        }
+
+        static Guid Id(Entity e, string key)
+        {
+            var reference = e.GetAttributeValue<EntityReference>(key);
+            return reference == null ? Guid.Empty : reference.Id;
+        }
+        static int Choice(Entity e, string key)
+        {
+            var item = e.GetAttributeValue<OptionSetValue>(key);
+            return item == null ? -1 : item.Value;
+        }
+        static void Only(Entity e, params string[] fields)
+        {
+            Policy.Require(e.Attributes.Keys.All(k => k == e.LogicalName + "id" || fields.Contains(k)));
+        }
+        Entity Get(string name, Guid id)
+        {
+            Policy.Require(id != Guid.Empty);
+            return db.Retrieve(name, id, new ColumnSet(true));
+        }
+        Entity Merge(Entity previous)
+        {
+            var result = new Entity(table, previous.Id);
+            foreach (var pair in previous.Attributes) result[pair.Key] = pair.Value;
+            foreach (var pair in change.Attributes) result[pair.Key] = pair.Value;
+            return result;
+        }
+
+        // Nested updates use a scoped parent marker, never a blanket Depth bypass.
+        void SystemUpdate(Entity patch)
+        {
+            c.SharedVariables[Internal] = patch.LogicalName + patch.Id.ToString("N");
+            try { db.Update(patch); }
+            finally { c.SharedVariables.Remove(Internal); }
+        }
+
+        Entity Lock(string name, Guid id)
+        {
+            Policy.Require(id != Guid.Empty);
+            var patch = new Entity(name, id);
+            patch[LockColumn] = Guid.NewGuid().ToString("N");
+            SystemUpdate(patch);
+            return Get(name, id);
+        }
+
+        IEnumerable<Entity> Related(string name, string link, Guid id)
+        {
+            var q = new QueryExpression(name) { ColumnSet = new ColumnSet(true) };
+            q.Criteria.AddCondition(link, ConditionOperator.Equal, id);
+            q.AddOrder(name == "teammembership" ? "systemuserid" : name + "id", OrderType.Ascending);
+            var page = db.RetrieveMultiple(q);
+            // An incomplete ACL change must roll back, never silently truncate a page.
+            Policy.Require(!page.MoreRecords);
+            return page.Entities;
+        }
+
+        HashSet<Guid> Members(Entity group)
+        {
+            var users = new HashSet<Guid>(Related(Member, Group + "id", group.Id)
+                .Where(m => Choice(m, "statecode") == 0).Select(m => Id(m, User)));
+            users.Add(Id(group, Decider));
+            Policy.Require(!users.Contains(Guid.Empty));
+            return users;
+        }
+        HashSet<Guid> Participants(Entity app)
+        {
+            return new HashSet<Guid>(Related(Participant, App + "id", app.Id)
+                .Where(p => Choice(p, "statecode") == 0 && Choice(p, "ds_role") == 100000003)
+                .Select(p => Id(p, User)));
+        }
+        Policy Permissions(Entity app, Entity group, Guid user)
+        {
+            Policy.Require(user != Guid.Empty);
+            return new Policy(Choice(app, "ds_stage"), Id(app, "createdby") == user,
+                Participants(app).Contains(user), Members(group).Contains(user), Id(app, Decider) == user);
+        }
+
+        public void Execute()
+        {
+            if (c.MessageName == "Update" && c.ParentContext != null &&
+                c.ParentContext.SharedVariables.Contains(Internal) &&
+                (string)c.ParentContext.SharedVariables[Internal] == table + change.Id.ToString("N")) return;
+            if (table == Group || table == Member) { Directory(); return; }
+            if (table == App) { Application(); return; }
+            Child();
+        }
+
+        void Directory()
+        {
+            // Administrative privileges on both tables are an installation prerequisite.
+            if (table == Group) {
+                Policy.Require(!delete);
+                if (before) {
+                    Policy.Require(!change.Contains(TeamId) && !change.Contains(LockColumn));
+                    if (!create) Lock(Group, change.Id);
+                    return;
+                }
+                var group = Get(Group, c.PrimaryEntityId);
+                if (create) {
+                    var team = new Entity("team");
+                    team["name"] = "DecisionFlow-" + group.Id.ToString("N");
+                    team["teamtype"] = new OptionSetValue(1);
+                    team["businessunitid"] = group["owningbusinessunit"];
+                    team["administratorid"] = new EntityReference("systemuser", actor);
+                    var link = new EntityReference("team", db.Create(team));
+                    var patch = new Entity(Group, group.Id);
+                    patch[TeamId] = link;
+                    SystemUpdate(patch);
+                    group[TeamId] = link;
+                }
+                Reconcile(group);
+                return;
+            }
+            if (before) {
+                if (!create && !delete)
+                    Policy.Require(!change.Contains(Group + "id") && !change.Contains(User));
+                var row = create ? change : Get(Member, change.Id);
+                var id = Id(row, Group + "id");
+                Lock(Group, id);
+                c.SharedVariables[Saved] = id;
+            } else {
+                Reconcile(Get(Group, (Guid)c.SharedVariables[Saved]));
+            }
+        }
+
+        void Reconcile(Entity group)
+        {
+            Guid team = Id(group, TeamId);
+            var desired = Members(group);
+            var current = Related("teammembership", "teamid", team)
+                .Select(m => m.GetAttributeValue<Guid>("systemuserid")).ToArray();
+            var remove = current.Except(desired).ToArray();
+            var add = desired.Except(current).ToArray();
+            if (remove.Length > 0) db.Execute(new RemoveMembersTeamRequest { TeamId = team, MemberIds = remove });
+            if (add.Length > 0) db.Execute(new AddMembersTeamRequest { TeamId = team, MemberIds = add });
+        }
+
+        void Application()
+        {
+            if (!before) {
+                if (!create && !delete && c.SharedVariables.Contains(Saved)) {
+                    var previous = (Entity)c.SharedVariables[Saved];
+                    var app = Get(App, c.PrimaryEntityId);
+                    var group = Get(Group, Id(app, Group + "id"));
+                    ToggleTeam(previous, app, group);
+                    if (Choice(previous, "ds_stage") == Policy.Submitted && Id(previous, Decider) != Id(app, Decider))
+                        RecordDelegation(previous, app, group);
+                }
+                return;
+            }
+            if (create) {
+                Only(change, Policy.Fields);
+                if (!change.Contains("ds_stage")) change["ds_stage"] = new OptionSetValue(Policy.Draft);
+                Policy.Require(Choice(change, "ds_stage") == Policy.Draft);
+                CheckTarget(change, false);
+                return;
+            }
+            var existing = Get(App, change.Id);
+            if (Id(existing, Group + "id") == Guid.Empty) {
+                // Do not silently convert old records, even when invoked via direct API.
+                Policy.Require(!change.Contains(Group + "id") && !change.Contains(Snapshot) && !change.Contains(LockColumn));
+                return;
+            }
+            var appBefore = Lock(App, change.Id);
+            var oldGroup = Lock(Group, Id(appBefore, Group + "id"));
+            var policy = Permissions(appBefore, oldGroup, actor);
+            if (delete) {
+                Policy.Require(actor == Id(appBefore, "createdby") && Choice(appBefore, "ds_stage") == Policy.Draft);
+                return;
+            }
+            var next = Merge(appBefore);
+            int stage = Choice(next, "ds_stage");
+            var keys = change.Attributes.Keys.Where(k => k != App + "id").ToArray();
+            policy.Edit(stage, keys);
+            if (keys.All(Policy.AI.Contains)) return;
+            bool transition = Choice(appBefore, "ds_stage") != stage;
+            if (stage == Policy.Draft && transition) {
+                change["ds_submittedat"] = null;
+            } else {
+                CheckTarget(next, transition && stage == Policy.Submitted);
+            }
+            if (stage == Policy.Draft) {
+                change[Snapshot] = null;
+                if (change.Contains("ds_body") || change.Contains("ds_name") ||
+                    change.Contains("ds_categoryid") || change.Contains(Group + "id"))
+                    foreach (var field in Policy.AI) change[field] = null;
+            }
+            if (transition || change.Contains(Decider)) c.SharedVariables[Saved] = appBefore;
+        }
+
+        void RecordDelegation(Entity previous, Entity app, Entity group)
+        {
+            var history = new Entity("ds_delegationhistory");
+            history["ds_name"] = "担当変更";
+            history["ds_result"] = new OptionSetValue(100000000);
+            history["ds_detail"] = "承認グループ内で担当判断者を変更しました。";
+            history["ds_processedat"] = DateTime.UtcNow;
+            history["ds_applicationid"] = app.ToEntityReference();
+            history["ds_actorid"] = new EntityReference("systemuser", actor);
+            history["ds_previousdeciderid"] = previous[Decider];
+            history["ds_newdeciderid"] = app[Decider];
+            history.Id = db.Create(history);
+            Share(history, group.GetAttributeValue<EntityReference>(TeamId), true);
+        }
+
+        void CheckTarget(Entity app, bool submit)
+        {
+            var group = Lock(Group, Id(app, Group + "id"));
+            Policy.Require(Choice(group, "statecode") == 0 && Members(group).Contains(Id(app, Decider)));
+            var category = Get(Category, Id(app, Category + "id"));
+            var scope = Id(category, Group + "id");
+            Policy.Require(Choice(category, "statecode") == 0 && (scope == Guid.Empty || scope == group.Id));
+            if (submit) {
+                change[Snapshot] = category.GetAttributeValue<string>("ds_regulationtext");
+                change["ds_submittedat"] = DateTime.UtcNow;
+            }
+        }
+
+        static AccessRights Rights(string name)
+        {
+            const AccessRights read = AccessRights.ReadAccess | AccessRights.AppendToAccess;
+            if (name == Participant || name == Resource) return read | AccessRights.DeleteAccess;
+            if (name == App || name == Mention) return read | AccessRights.WriteAccess;
+            if (name == "ds_delegationhistory") return AccessRights.ReadAccess;
+            return read;
+        }
+
+        void Share(Entity row, EntityReference principal, bool grant)
+        {
+            if (principal.Id == Id(row, "ownerid")) return;
+            var target = row.ToEntityReference();
+            var current = (RetrieveSharedPrincipalsAndAccessResponse)db.Execute(
+                new RetrieveSharedPrincipalsAndAccessRequest { Target = target });
+            var access = current.PrincipalAccesses.FirstOrDefault(a =>
+                a.Principal.Id == principal.Id && a.Principal.LogicalName == principal.LogicalName);
+            if (!grant) {
+                if (access != null) db.Execute(new RevokeAccessRequest { Target = target, Revokee = principal });
+                return;
+            }
+            var desired = new PrincipalAccess { Principal = principal, AccessMask = Rights(row.LogicalName) };
+            if (access == null) db.Execute(new GrantAccessRequest { Target = target, PrincipalAccess = desired });
+            else if (access.AccessMask != desired.AccessMask)
+                db.Execute(new ModifyAccessRequest { Target = target, PrincipalAccess = desired });
+        }
+
+        void ShareTree(Entity app, EntityReference principal, bool grant)
+        {
+            Share(app, principal, grant);
+            foreach (var name in new[] { Participant, Message, Resource, Decision }) {
+                foreach (var child in Related(name, App + "id", app.Id)) {
+                    Share(child, principal, grant);
+                    if (name == Message)
+                        foreach (var mention in Related(Mention, Message + "id", child.Id))
+                            Share(mention, principal, grant);
+                }
+            }
+        }
+
+        void ToggleTeam(Entity previous, Entity app, Entity group)
+        {
+            bool wasDraft = Choice(previous, "ds_stage") == Policy.Draft;
+            bool isDraft = Choice(app, "ds_stage") == Policy.Draft;
+            if (wasDraft != isDraft) {
+                ShareTree(app, group.GetAttributeValue<EntityReference>(TeamId), !isDraft);
+                if (isDraft)
+                    foreach (var history in Related("ds_delegationhistory", App + "id", app.Id))
+                        Share(history, group.GetAttributeValue<EntityReference>(TeamId), false);
+            }
+        }
+
+        void Child()
+        {
+            var row = create ? change : (before ? Get(table, change.Id) : null);
+            if (!before) {
+                if (!c.SharedVariables.Contains(Saved)) return;
+                row = delete ? (Entity)c.SharedVariables[Saved] : Get(table, c.PrimaryEntityId);
+            }
+            Entity message = null;
+            if (table == Mention) message = Get(Message, Id(row, Message + "id"));
+            var parentId = Id(message ?? row, App + "id");
+            if (!create && !delete)
+                Policy.Require(!change.Contains(App + "id") && (table != Mention || !change.Contains(Message + "id")));
+            var app = Get(App, parentId);
+            if (Id(app, Group + "id") == Guid.Empty) return;
+            Policy.Require(table != "ds_delegationrequest");
+            if (before) app = Lock(App, parentId);
+            var group = before ? Lock(Group, Id(app, Group + "id")) : Get(Group, Id(app, Group + "id"));
+            var policy = Permissions(app, group, actor);
+            if (before) {
+                Policy.Require(policy.Read);
+                if (delete) {
+                    Policy.Require((table == Resource && policy.DeleteResource(Id(row, "createdby") == actor)) ||
+                                   (table == Participant && policy.Manage));
+                } else if (!create) {
+                    Only(change, "ds_isread");
+                    Policy.Require(table == Mention && Id(row, "ds_targetuserid") == actor);
+                    return;
+                } else {
+                    ValidateCreate(row, app, group, policy, message);
+                }
+                c.SharedVariables[Saved] = row;
+                return;
+            }
+            if (!delete) {
+                // The applicant remains the only owner after a contributor leaves.
+                var owner = app.GetAttributeValue<EntityReference>("createdby");
+                if (Id(row, "ownerid") != owner.Id) {
+                    var patch = new Entity(table, row.Id);
+                    patch["ownerid"] = owner;
+                    SystemUpdate(patch);
+                    row["ownerid"] = owner;
+                }
+                if (Choice(app, "ds_stage") != Policy.Draft)
+                    Share(row, group.GetAttributeValue<EntityReference>(TeamId), true);
+                foreach (Guid id in Participants(app))
+                    Share(row, new EntityReference("systemuser", id), true);
+            }
+            if (table == Participant) {
+                var user = row.GetAttributeValue<EntityReference>(User);
+                ShareTree(app, user, Participants(app).Contains(user.Id));
+            }
+            if (table == Decision) {
+                var option = Get("ds_decisionoption", Id(row, "ds_decisionoptionid"));
+                bool returned = option.GetAttributeValue<string>("ds_name") == "差し戻し";
+                var patch = new Entity(App, parentId);
+                patch["ds_stage"] = new OptionSetValue(returned ? Policy.Draft : Policy.Decided);
+                if (returned) patch["ds_submittedat"] = null;
+                SystemUpdate(patch);
+                ToggleTeam(app, Get(App, parentId), group);
+            }
+        }
+
+        void ValidateCreate(Entity row, Entity app, Entity group, Policy policy, Entity message)
+        {
+            switch (table) {
+                case Message:
+                    Only(row, "ds_name", "ds_body", "ds_kind", "ds_applicationid", "ds_parentmessageid");
+                    Policy.Require(!String.IsNullOrWhiteSpace(row.GetAttributeValue<string>("ds_body")));
+                    int kind = Choice(row, "ds_kind");
+                    Policy.Require(kind >= 100000000 && kind <= 100000002);
+                    var parent = Id(row, "ds_parentmessageid");
+                    if (parent != Guid.Empty) Policy.Require(Id(Get(Message, parent), App + "id") == app.Id);
+                    break;
+                case Mention:
+                    Only(row, "ds_name", "ds_isread", "ds_messageid", "ds_targetuserid");
+                    Policy.Require(Id(message, "createdby") == actor &&
+                        Permissions(app, group, Id(row, "ds_targetuserid")).Read);
+                    break;
+                case Resource:
+                    Only(row, "ds_name", "ds_url", "ds_description", "ds_applicationid");
+                    break;
+                case Participant:
+                    Only(row, "ds_name", "ds_role", "ds_addedat", "ds_applicationid", User, "ds_addedbyid");
+                    Policy.Require(policy.Manage && Id(row, User) != Guid.Empty &&
+                                   !Participants(app).Contains(Id(row, User)));
+                    row["ds_addedbyid"] = new EntityReference("systemuser", actor);
+                    row["ds_role"] = new OptionSetValue(100000003);
+                    break;
+                case Decision:
+                    Only(row, "ds_name", "ds_rationale", "ds_decidedat", "ds_aisuggestionatdecision",
+                         "ds_decisionoptionid", "ds_applicationid", Decider);
+                    Policy.Require(policy.Decide && Id(row, Decider) == actor &&
+                        !String.IsNullOrWhiteSpace(row.GetAttributeValue<string>("ds_rationale")) &&
+                        Choice(Get("ds_decisionoption", Id(row, "ds_decisionoptionid")), "statecode") == 0);
+                    row["ds_decidedat"] = DateTime.UtcNow;
+                    break;
+                default:
+                    Policy.Require(false);
+                    break;
+            }
+        }
+    }
+}

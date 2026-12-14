@@ -1,3 +1,5 @@
+import { GroupAdmin } from "@/components/group-admin";
+import { groupsEnabled } from "@/lib/approval-groups";
 import {
   InlineEditTable,
   type EditableColumn,
@@ -33,7 +35,7 @@ export default function MastersPage() {
   const deleteCategory = useDeleteCategory();
 
   if (isAdminLoading || isDeciderLoading) return <div />;
-  const canEditMasters = canEditMasterData({ isAdmin, isDecider });
+  const canEditMasters = groupsEnabled ? !!isAdmin : canEditMasterData({ isAdmin, isDecider });
 
   const categoryRows: MasterRow[] = categories.map((item) => ({
     id: item.ds_categoryid,
@@ -181,9 +183,10 @@ export default function MastersPage() {
         <p className="text-sm text-muted-foreground">
           {canEditMasters
             ? "カテゴリを保守します。判断選択肢はフローとチャットで利用する固定値として参照のみ表示します。"
-            : "カテゴリとレギュレーションを参照できます。編集は判断者または管理者ロールで有効になります。"}
+            : groupsEnabled ? "カテゴリと規程を参照できます。編集は管理者に依頼してください。" : "カテゴリとレギュレーションを参照できます。編集は判断者または管理者ロールで有効になります。"}
         </p>
       </div>
+      {groupsEnabled && isAdmin && <GroupAdmin />}
       <Tabs defaultValue="categories">
         <TabsList>
           <TabsTrigger value="categories">カテゴリ</TabsTrigger>

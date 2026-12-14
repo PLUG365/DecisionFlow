@@ -1,0 +1,46 @@
+import { getClient } from "@microsoft/power-apps/data"
+import { dataSourcesInfo } from "../../.power/schemas/appschemas/dataSourcesInfo"
+import { buildGroups, type GroupRow, type MemberRow } from "@/lib/approval-groups"
+
+const client = getClient(dataSourcesInfo)
+const groups = "ds_approvalgroups"
+const members = "ds_approvalmembers"
+
+async function read<T>(table: string) {
+  const result = await client.retrieveMultipleRecordsAsync<T>(table, { filter: "statecode eq 0" })
+  if (!result.success || !result.data || ("nextLink" in result && result.nextLink)) throw new Error("承認グループを全件取得できませんでした。")
+  return result.data
+}
+
+export async function listGroups() {
+  const [rows, assignments] = await Promise.all([read<GroupRow>(groups), read<MemberRow>(members)])
+  return buildGroups(rows,assignments)
+}
+
+export async function createGroup(name: string, decider: string, description: string) {
+  const record = {
+    ds_name: name.trim(),
+    ds_description: description.trim(),
+    "ds_deciderid@odata.bind": "/systemusers(" + decider + ")",
+  }
+  const result = await client.createRecordAsync<typeof record, GroupRow>(groups, record)
+  if (!result.success) throw new Error("グループを作成できませんでした。")
+}
+
+export async function setMembership(groupId: string, userId: string, add: boolean) {
+  const rows = await read<MemberRow>(members)
+  const current = rows.find(m=>m._ds_approvalgroupid_value===groupId && m._ds_userid_value===userId)
+  if (add) {
+    if (current) return
+    const record = {
+      ds_name: "承認メンバー",
+      "ds_approvalgroupid@odata.bind": "/ds_approvalgroups("+groupId+")",
+      "ds_userid@odata.bind": "/systemusers("+userId+")",
+    }
+    const result = await client.createRecordAsync<typeof record, MemberRow>(members,record)
+    if (!result.success) throw new Error("メンバーを追加できませんでした。")
+  } else if (current?.ds_approvalmemberid) {
+    const result = await client.deleteRecordAsync(members,current.ds_approvalmemberid)
+    if (!result.success) throw new Error("メンバーを解除できませんでした。")
+  }
+}

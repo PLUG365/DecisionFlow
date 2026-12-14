@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { ExternalLink, Plus, Trash2 } from "lucide-react";
 
 import { ListTable, type TableColumn } from "@/components/list-table";
@@ -7,12 +7,15 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import {
   useApplications,
+  useCurrentSystemUser,
+  useDecisionFlowData,
   useDeleteResource,
   useIsAdmin,
   useIsApplicant,
   useResources,
 } from "@/hooks/use-decisionflow";
-import { canManageApplicationResources } from "@/lib/decisionflow-utils";
+import { canManageApplicationResources, normalizeGuid } from "@/lib/decisionflow-utils";
+import { getApprovalAccess, canDeleteOwnResource, type ApprovalAccessInput } from "@/lib/approval-access";
 import { getOperationErrorMessage } from "@/lib/operation-error";
 import { type ApplicationResource } from "@/types/decisionflow";
 import { useNotification } from "@/hooks/use-notification";
@@ -29,21 +32,49 @@ export default function ResourcesPage() {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [resourceToDelete, setResourceToDelete] =
     useState<ApplicationResource | null>(null);
-  const applicationMap = useMemo(
-    () =>
-      new Map(
-        applications.map((item) => [item.ds_applicationid, item.ds_name]),
-      ),
-    [applications],
+  const { data } = useDecisionFlowData();
+  const { systemUserId, isLoading: isIdentityLoading } = useCurrentSystemUser();
+  if (isAdminLoading || isApplicantLoading || isIdentityLoading) return <div />;
+
+  const legacyManage = canManageApplicationResources({ isAdmin, isApplicant });
+  const applicationMap = new Map<string, string>();
+  const grouped = new Map<string, ApprovalAccessInput>();
+  const applicationOptions: { value: string; label: string }[] = [];
+  for (const application of applications) {
+    const applicationId = normalizeGuid(application.ds_applicationid);
+    if (!applicationId) continue;
+    const groupId = normalizeGuid(application._ds_approvalgroupid_value);
+    let canAdd = legacyManage;
+    if (groupId) {
+      const group = data?.approvalGroups?.find(item => normalizeGuid(item.ds_approvalgroupid) === groupId);
+      const input = {
+        application, currentSystemUserId: systemUserId,
+        approverIds: group?.approverIds ?? [], participants: data?.participants ?? [],
+      };
+      const access = getApprovalAccess(input);
+      if (!access.canRead) continue;
+      grouped.set(applicationId, input);
+      canAdd = access.canAddResource;
+    }
+    applicationMap.set(applicationId, application.ds_name);
+    if (canAdd) applicationOptions.push({ value: application.ds_applicationid, label: application.ds_name });
+  }
+  const visibleResources = resources.filter(resource =>
+    applicationMap.has(normalizeGuid(resource._ds_applicationid_value) ?? ""),
   );
-  const applicationOptions = applications.map((application) => ({
-    value: application.ds_applicationid,
-    label: application.ds_name,
-  }));
+  const canDelete = (resource: ApplicationResource) => {
+    const id = normalizeGuid(resource._ds_applicationid_value);
+    if (!id || !applicationMap.has(id)) return false;
+    const input = grouped.get(id);
+    return input ? canDeleteOwnResource(input, resource) : legacyManage;
+  };
+  const selected = resourceToDelete && visibleResources.find(resource =>
+    resource.ds_applicationresourceid === resourceToDelete.ds_applicationresourceid && canDelete(resource),
+  );
 
   const handleDelete = () => {
-    if (!resourceToDelete) return;
-    deleteResource.mutate(resourceToDelete.ds_applicationresourceid, {
+    if (!selected) return;
+    deleteResource.mutate(selected.ds_applicationresourceid, {
       onSuccess: () => {
         toast.success("関連資料リンクを削除しました");
         setResourceToDelete(null);
@@ -58,11 +89,7 @@ export default function ResourcesPage() {
     });
   };
 
-  if (isAdminLoading || isApplicantLoading) return <div />;
-  const canManageResources = canManageApplicationResources({
-    isAdmin,
-    isApplicant,
-  });
+  const canManageResources = applicationOptions.length > 0;
 
   const columns: TableColumn<ResourceRow>[] = [
     { key: "ds_name", label: "タイトル", sortable: true },
@@ -71,7 +98,7 @@ export default function ResourcesPage() {
       label: "申請",
       render: (item) =>
         item._ds_applicationid_value
-          ? (applicationMap.get(item._ds_applicationid_value as string) ?? "")
+          ? (applicationMap.get(normalizeGuid(item._ds_applicationid_value) ?? "") ?? "")
           : "",
     },
     {
@@ -87,14 +114,12 @@ export default function ResourcesPage() {
           </Button>
         ) : null,
     },
-    // 削除も作成と同じ権限で閉じる。`ds_Decider` は Delete も持っていないので、
-    // 出したままだと確認ダイアログまで進んで 403 になる。
-    ...(canManageResources
+    ...(visibleResources.some(canDelete)
       ? [
           {
             key: "actions",
             label: "操作",
-            render: (item: ResourceRow) => (
+            render: (item: ResourceRow) => canDelete(item) && (
               <Button
                 variant="ghost"
                 size="icon"
@@ -130,19 +155,20 @@ export default function ResourcesPage() {
         )}
       </div>
       <ListTable
-        data={resources as ResourceRow[]}
+        data={visibleResources as ResourceRow[]}
         columns={columns}
         searchKeys={["ds_name", "ds_description"]}
       />
 
       <ResourceFormModal
-        open={isFormOpen}
+        key={applicationOptions.map(option => option.value).join(",")}
+        open={canManageResources && isFormOpen}
         onOpenChange={setIsFormOpen}
         applicationOptions={applicationOptions}
       />
 
       <ConfirmDialog
-        open={Boolean(resourceToDelete)}
+        open={Boolean(selected)}
         onOpenChange={(open) => {
           if (!open) setResourceToDelete(null);
         }}
