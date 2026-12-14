@@ -1,22 +1,41 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.Query;
 using DecisionFlow;
 
 internal static class Test
 {
     private static int assertions;
-    private static void Check(bool result)
+    private static void Check(bool result, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     {
-        if (!result) throw new Exception("Failed assertion " + (assertions + 1));
+        if (!result) throw new Exception("Failed assertion at Test.cs line " + line);
         assertions++;
     }
-    private static void Reject(Action action)
+    private static void Reject(Action action, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     {
         try { action(); }
         catch (InvalidPluginExecutionException) { assertions++; return; }
-        throw new Exception("Denied operation succeeded at " + assertions);
+        throw new Exception("Denied operation succeeded at Test.cs line " + line);
     }
-    public static void Main()
+    public static int Main()
+    {
+        try {
+            PolicyChecks();
+            new Scenario().Run();
+        } catch (Exception error) {
+            // ToString() can fail on this console; report type, message and the frame only.
+            Console.WriteLine("FAILED after " + assertions + " assertions: " + error.GetType().Name + ": " + error.Message);
+            Console.WriteLine(error.StackTrace);
+            return 1;
+        }
+        Console.WriteLine("Approval policy assertions passed: " + assertions);
+        return 0;
+    }
+
+    private static void PolicyChecks()
     {
         foreach (int stage in new[] { Policy.Draft, Policy.Submitted, Policy.Decided })
         for (int mask = 0; mask < 16; mask++) {
@@ -43,14 +62,421 @@ internal static class Test
         var assignedUser = new Policy(Policy.Submitted, false, false, true, true);
         assignedUser.Edit(Policy.Submitted, new[] { "ds_aiapplicationsummary" });
         assignedUser.Edit(Policy.Submitted, new[] { "ds_deciderid" });
+        // 2026-12-14 decision: the applicant may also reassign after submission.
         var submittedOwner = new Policy(Policy.Submitted, true, false, false, false);
-        Reject(() => submittedOwner.Edit(Policy.Submitted, new[] { "ds_deciderid" }));
+        submittedOwner.Edit(Policy.Submitted, new[] { "ds_deciderid" });
+        Reject(() => submittedOwner.Edit(Policy.Submitted, new[] { "ds_deciderid", "ds_body" }));
         Reject(() => contributor.Edit(Policy.Submitted, new[] { "ds_deciderid" }));
+        var formerAssignee = new Policy(Policy.Submitted, false, false, false, true);
+        Reject(() => formerAssignee.Edit(Policy.Submitted, new[] { "ds_deciderid" }));
+        var otherApprover = new Policy(Policy.Submitted, false, false, true, false);
+        Reject(() => otherApprover.Edit(Policy.Submitted, new[] { "ds_deciderid" }));
         Reject(() => assignedUser.Edit(Policy.Submitted, new[] { "ds_deciderid", "ds_body" }));
         Reject(() => assignedUser.Edit(Policy.Draft, new[] { "ds_stage" }));
         var done = new Policy(Policy.Decided, true, false, true, true);
         Reject(() => done.Edit(Policy.Decided, new[] { "ds_body" }));
         Reject(() => done.Edit(Policy.Submitted, new[] { "ds_stage" }));
-        Console.WriteLine("Approval policy assertions passed: " + assertions);
+        Reject(() => done.Edit(Policy.Decided, new[] { "ds_deciderid" }));
+    }
+
+    // Exercises Operation against an in-memory service. It models rows, sharing and
+    // team membership only; real pipeline behaviour stays on the human checklist.
+    private sealed class Scenario
+    {
+        readonly FakeDb db = new FakeDb();
+        readonly Guid author = Guid.NewGuid(), contributor = Guid.NewGuid(), lead = Guid.NewGuid(),
+            second = Guid.NewGuid(), outsider = Guid.NewGuid(), admin = Guid.NewGuid();
+        Guid group, category, approve, sendBack;
+
+        Guid Run(string message, Entity target, Guid actor)
+        {
+            var shared = new ParameterCollection();
+            Guid id = target.Id;
+            new Operation(db.Context(message, target, actor, 20, shared, id), db).Execute();
+            if (message == "Create") {
+                target["createdby"] = new EntityReference("systemuser", actor);
+                if (!target.Contains("ownerid")) target["ownerid"] = new EntityReference("systemuser", actor);
+                if (!target.Contains("statecode")) target["statecode"] = new OptionSetValue(0);
+                target["owningbusinessunit"] = new EntityReference("businessunit", FakeDb.Unit);
+                id = db.Create(target);
+            } else if (message == "Update") {
+                db.Update(target);
+            } else {
+                db.Delete(target.LogicalName, id);
+            }
+            new Operation(db.Context(message, target, actor, 40, shared, id), db).Execute();
+            return id;
+        }
+        static EntityReference Ref(string name, Guid id) { return new EntityReference(name, id); }
+        Entity Row(string name, Guid id) { return db.Retrieve(name, id, new ColumnSet(true)); }
+        static Entity Patch(string name, Guid id) { return new Entity(name, id); }
+
+        Guid NewApplication(Guid decider)
+        {
+            var app = new Entity("ds_application");
+            app["ds_name"] = "申請";
+            app["ds_body"] = "本文";
+            app["ds_categoryid"] = Ref("ds_category", category);
+            app["ds_deciderid"] = Ref("systemuser", decider);
+            app["ds_approvalgroupid"] = Ref("ds_approvalgroup", group);
+            return Run("Create", app, author);
+        }
+        void Submit(Guid app)
+        {
+            var patch = Patch("ds_application", app);
+            patch["ds_stage"] = new OptionSetValue(Policy.Submitted);
+            patch["ds_submittedat"] = DateTime.UtcNow;
+            Run("Update", patch, author);
+        }
+        void Reassign(Guid app, Guid to, Guid actor)
+        {
+            var patch = Patch("ds_application", app);
+            patch["ds_deciderid"] = Ref("systemuser", to);
+            Run("Update", patch, actor);
+        }
+        Guid Member(Guid user)
+        {
+            var row = new Entity("ds_approvalmember");
+            row["ds_name"] = "承認メンバー";
+            row["ds_approvalgroupid"] = Ref("ds_approvalgroup", group);
+            row["ds_userid"] = Ref("systemuser", user);
+            return Run("Create", row, admin);
+        }
+        Guid Message(Guid app, Guid actor, int kind)
+        {
+            var row = new Entity("ds_message");
+            row["ds_name"] = "投稿";
+            row["ds_body"] = "本文";
+            row["ds_kind"] = new OptionSetValue(kind);
+            row["ds_applicationid"] = Ref("ds_application", app);
+            return Run("Create", row, actor);
+        }
+        Guid Decide(Guid app, Guid actor, Guid option)
+        {
+            var row = new Entity("ds_decision");
+            row["ds_name"] = "判断";
+            row["ds_rationale"] = "理由";
+            row["ds_decisionoptionid"] = Ref("ds_decisionoption", option);
+            row["ds_applicationid"] = Ref("ds_application", app);
+            row["ds_deciderid"] = Ref("systemuser", actor);
+            return Run("Create", row, actor);
+        }
+        void SetState(string name, Guid id, int state)
+        {
+            var patch = Patch(name, id);
+            patch["statecode"] = new OptionSetValue(state);
+            if (name == "ds_approvalgroup") Run("Update", patch, admin); else db.Update(patch);
+        }
+
+        public void Run()
+        {
+            category = db.Seed("ds_category", "ds_regulationtext", "規程v1");
+            approve = db.Seed("ds_decisionoption", "ds_name", "承認");
+            sendBack = db.Seed("ds_decisionoption", "ds_name", "差し戻し");
+            var g = new Entity("ds_approvalgroup");
+            g["ds_name"] = "営業部";
+            g["ds_deciderid"] = Ref("systemuser", lead);
+            group = Run("Create", g, admin);
+            Member(second);
+            Check(db.TeamMembers(group).SetEquals(new[] { lead, second }));
+
+            // Duplicate active memberships are refused so a removal cannot leave one behind.
+            Reject(() => Member(second));
+
+            var app = NewApplication(lead);
+            Submit(app);
+            Check(Row("ds_application", app).GetAttributeValue<string>("ds_regulationsnapshot") == "規程v1");
+            Check(db.HasShare("ds_application", app, db.Team(group)));
+
+            // A real contributor, so the denials below are not just the outsider case.
+            var participant = new Entity("ds_participant");
+            participant["ds_name"] = "関係者";
+            participant["ds_applicationid"] = Ref("ds_application", app);
+            participant["ds_userid"] = Ref("systemuser", contributor);
+            Run("Create", participant, author);
+            Check(db.HasShare("ds_application", app, contributor));
+
+            // Reassignment: applicant and current assignee only, target must be a current approver.
+            Reject(() => Reassign(app, second, contributor));
+            Reject(() => Reassign(app, second, outsider));
+            Reject(() => Reassign(app, outsider, author));
+            Reassign(app, second, author);
+            Check(Row("ds_application", app).GetAttributeValue<EntityReference>("ds_deciderid").Id == second);
+            Check(db.Count("ds_delegationhistory") == 1);
+            Reject(() => Reassign(app, lead, lead));
+            Reassign(app, lead, second);
+
+            // Deactivating the group or the pattern stops intake only.
+            SetState("ds_approvalgroup", group, 1);
+            SetState("ds_category", category, 1);
+            Reassign(app, second, author);
+            Check(Row("ds_application", app).GetAttributeValue<EntityReference>("ds_deciderid").Id == second);
+            // ...even when the pattern was re-scoped to another group or its link was lost.
+            var scoped = Patch("ds_category", category);
+            scoped["ds_approvalgroupid"] = Ref("ds_approvalgroup", Guid.NewGuid());
+            db.Update(scoped);
+            Reassign(app, lead, author);
+            var unlinked = Patch("ds_application", app);
+            unlinked["ds_categoryid"] = null;
+            db.Update(unlinked);
+            Reassign(app, second, author);
+            var relinked = Patch("ds_application", app);
+            relinked["ds_categoryid"] = Ref("ds_category", category);
+            db.Update(relinked);
+            var unscoped = Patch("ds_category", category);
+            unscoped["ds_approvalgroupid"] = null;
+            db.Update(unscoped);
+            Reject(() => NewApplication(lead));
+            SetState("ds_approvalgroup", group, 0);
+            Reject(() => NewApplication(lead));
+            SetState("ds_category", category, 0);
+            var draft = NewApplication(lead);
+            SetState("ds_approvalgroup", group, 1);
+            Reject(() => Submit(draft));
+            SetState("ds_approvalgroup", group, 0);
+            Submit(draft);
+
+            // System notices are limited to people who manage participants.
+            Message(app, author, 100000003);
+            Message(app, second, 100000003);
+            Reject(() => Message(app, lead, 100000003));
+            Reject(() => Message(app, contributor, 100000003));
+            Message(app, contributor, 100000000);
+            Message(app, lead, 100000000);
+            Reject(() => Message(app, outsider, 100000000));
+
+            // Decision cards on grouped applications are not supported in this phase.
+            var card = new Entity("ds_decisioncard");
+            card["ds_name"] = "判断カード";
+            card["ds_applicationid"] = Ref("ds_application", app);
+            Reject(() => Run("Create", card, second));
+
+            // Sending back clears the submitted regulation and withdraws group access.
+            Decide(app, second, sendBack);
+            var returned = Row("ds_application", app);
+            Check(returned.GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Draft);
+            Check(returned.GetAttributeValue<string>("ds_regulationsnapshot") == null);
+            Check(!db.HasShare("ds_application", app, db.Team(group)));
+
+            // Legacy applications (no group) keep their previous behaviour.
+            var legacyA = db.Seed("ds_application", "ds_name", "旧案件A");
+            var legacyB = db.Seed("ds_application", "ds_name", "旧案件B");
+            var legacyCard = new Entity("ds_decisioncard");
+            legacyCard["ds_name"] = "判断カード";
+            legacyCard["ds_applicationid"] = Ref("ds_application", legacyA);
+            Run("Create", legacyCard, outsider);
+            var legacyMessage = db.Seed("ds_message", "ds_applicationid", Ref("ds_application", legacyA));
+            var move = Patch("ds_message", legacyMessage);
+            move["ds_applicationid"] = Ref("ds_application", legacyB);
+            Run("Update", move, outsider);
+            var steal = Patch("ds_message", legacyMessage);
+            steal["ds_applicationid"] = Ref("ds_application", app);
+            Reject(() => Run("Update", steal, author));
+            var dangling = new Entity("ds_message");
+            dangling["ds_name"] = "親なし";
+            dangling["ds_body"] = "本文";
+            dangling["ds_applicationid"] = Ref("ds_application", Guid.NewGuid());
+            Reject(() => Run("Create", dangling, outsider));
+            var orphan = db.Seed("ds_participant", "ds_applicationid", Ref("ds_application", Guid.NewGuid()));
+            Run("Delete", Patch("ds_participant", orphan), outsider);
+            Check(db.Count("ds_participant") == 1);
+
+            // A grouped decision still finalizes normally.
+            Submit(app);
+
+            // 2026-12-15 decision: no self-approval, even for an applicant who is an approver.
+            Member(author);
+            Reject(() => Reassign(app, author, second));
+            Reject(() => Reassign(app, author, author));
+            Reject(() => NewApplication(author));
+            Decide(app, second, approve);
+            Check(Row("ds_application", app).GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Decided);
+        }
+    }
+
+    private sealed class FakeDb : IOrganizationService
+    {
+        internal static readonly Guid Unit = Guid.NewGuid();
+        readonly Dictionary<string, Dictionary<Guid, Entity>> rows = new Dictionary<string, Dictionary<Guid, Entity>>();
+        readonly Dictionary<string, AccessRights> shares = new Dictionary<string, AccessRights>();
+
+        Dictionary<Guid, Entity> Table(string name)
+        {
+            Dictionary<Guid, Entity> table;
+            if (!rows.TryGetValue(name, out table)) rows[name] = table = new Dictionary<Guid, Entity>();
+            return table;
+        }
+        static Entity Clone(Entity source)
+        {
+            var copy = new Entity(source.LogicalName, source.Id);
+            foreach (var pair in source.Attributes) copy[pair.Key] = pair.Value;
+            return copy;
+        }
+        static Guid Key(object value)
+        {
+            var reference = value as EntityReference;
+            if (reference != null) return reference.Id;
+            return value is Guid ? (Guid)value : Guid.Empty;
+        }
+        static string ShareKey(EntityReference target, EntityReference principal)
+        {
+            return target.LogicalName + ":" + target.Id + ":" + principal.LogicalName + ":" + principal.Id;
+        }
+
+        internal Guid Seed(string name, string field, object value)
+        {
+            var row = new Entity(name);
+            row[field] = value;
+            row["statecode"] = new OptionSetValue(0);
+            return Create(row);
+        }
+        internal int Count(string name) { return Table(name).Count; }
+        internal Guid Team(Guid group)
+        {
+            return Table("ds_approvalgroup")[group].GetAttributeValue<EntityReference>("ds_accessteamid").Id;
+        }
+        internal HashSet<Guid> TeamMembers(Guid group)
+        {
+            var team = Team(group);
+            return new HashSet<Guid>(Table("teammembership").Values
+                .Where(m => Key(m["teamid"]) == team).Select(m => Key(m["systemuserid"])));
+        }
+        internal bool HasShare(string name, Guid id, Guid principal)
+        {
+            var prefix = name + ":" + id + ":";
+            return shares.Keys.Any(k => k.StartsWith(prefix) && k.EndsWith(":" + principal));
+        }
+
+        internal FakeContext Context(string message, Entity target, Guid actor, int stage, ParameterCollection shared, Guid id)
+        {
+            var context = new FakeContext {
+                MessageName = message, PrimaryEntityName = target.LogicalName, PrimaryEntityId = id,
+                InitiatingUserId = actor, UserId = actor, Stage = stage, SharedVariables = shared,
+                IsInTransaction = true, Mode = 0,
+            };
+            if (message == "Delete") context.InputParameters["Target"] = target.ToEntityReference();
+            else context.InputParameters["Target"] = target;
+            return context;
+        }
+
+        public Guid Create(Entity entity)
+        {
+            var id = entity.Id == Guid.Empty ? Guid.NewGuid() : entity.Id;
+            var copy = Clone(entity);
+            copy.Id = id;
+            copy[entity.LogicalName + "id"] = id;
+            if (entity.LogicalName == "team") {
+                Table("team")[id] = copy;
+                return id;
+            }
+            if (!copy.Contains("statecode")) copy["statecode"] = new OptionSetValue(0);
+            Table(entity.LogicalName)[id] = copy;
+            entity.Id = id;
+            return id;
+        }
+        public Entity Retrieve(string entityName, Guid id, ColumnSet columnSet)
+        {
+            Entity row;
+            if (!Table(entityName).TryGetValue(id, out row)) throw new InvalidOperationException("Missing " + entityName);
+            return Clone(row);
+        }
+        public void Update(Entity entity)
+        {
+            var row = Table(entity.LogicalName)[entity.Id];
+            foreach (var pair in entity.Attributes) row[pair.Key] = pair.Value;
+        }
+        public void Delete(string entityName, Guid id) { Table(entityName).Remove(id); }
+        public EntityCollection RetrieveMultiple(QueryBase query)
+        {
+            var expression = (QueryExpression)query;
+            IEnumerable<Entity> result = Table(expression.EntityName).Values;
+            foreach (var condition in expression.Criteria.Conditions) {
+                var expected = Key(condition.Values[0]);
+                var attribute = condition.AttributeName;
+                result = result.Where(r => r.Contains(attribute) && Key(r[attribute]) == expected);
+            }
+            return new EntityCollection(result.Select(Clone).ToList()) { MoreRecords = false };
+        }
+        public OrganizationResponse Execute(OrganizationRequest request)
+        {
+            var lookup = request as RetrieveSharedPrincipalsAndAccessRequest;
+            if (lookup != null) {
+                var prefix = lookup.Target.LogicalName + ":" + lookup.Target.Id + ":";
+                var response = new RetrieveSharedPrincipalsAndAccessResponse();
+                response.Results["PrincipalAccesses"] = shares.Where(s => s.Key.StartsWith(prefix))
+                    .Select(s => {
+                        var parts = s.Key.Substring(prefix.Length).Split(':');
+                        return new PrincipalAccess {
+                            Principal = new EntityReference(parts[0], Guid.Parse(parts[1])),
+                            AccessMask = s.Value,
+                        };
+                    }).ToArray();
+                return response;
+            }
+            var grant = request as GrantAccessRequest;
+            if (grant != null) { shares[ShareKey(grant.Target, grant.PrincipalAccess.Principal)] = grant.PrincipalAccess.AccessMask; return new OrganizationResponse(); }
+            var modify = request as ModifyAccessRequest;
+            if (modify != null) { shares[ShareKey(modify.Target, modify.PrincipalAccess.Principal)] = modify.PrincipalAccess.AccessMask; return new OrganizationResponse(); }
+            var revoke = request as RevokeAccessRequest;
+            if (revoke != null) { shares.Remove(ShareKey(revoke.Target, revoke.Revokee)); return new OrganizationResponse(); }
+            var add = request as AddMembersTeamRequest;
+            if (add != null) {
+                foreach (var user in add.MemberIds) {
+                    var link = new Entity("teammembership", Guid.NewGuid());
+                    link["teamid"] = add.TeamId;
+                    link["systemuserid"] = user;
+                    Table("teammembership")[link.Id] = link;
+                }
+                return new OrganizationResponse();
+            }
+            var remove = request as RemoveMembersTeamRequest;
+            if (remove != null) {
+                foreach (var link in Table("teammembership").Values
+                    .Where(m => Key(m["teamid"]) == remove.TeamId && remove.MemberIds.Contains(Key(m["systemuserid"]))).ToList())
+                    Table("teammembership").Remove(link.Id);
+                return new OrganizationResponse();
+            }
+            throw new NotSupportedException(request.GetType().Name);
+        }
+        public void Associate(string entityName, Guid entityId, Relationship relationship, EntityReferenceCollection relatedEntities) { throw new NotSupportedException(); }
+        public void Disassociate(string entityName, Guid entityId, Relationship relationship, EntityReferenceCollection relatedEntities) { throw new NotSupportedException(); }
+    }
+
+    private sealed class FakeContext : IPluginExecutionContext
+    {
+        public FakeContext()
+        {
+            InputParameters = new ParameterCollection();
+            OutputParameters = new ParameterCollection();
+            PreEntityImages = new EntityImageCollection();
+            PostEntityImages = new EntityImageCollection();
+        }
+        public int Mode { get; set; }
+        public int IsolationMode { get; set; }
+        public int Depth { get; set; }
+        public string MessageName { get; set; }
+        public string PrimaryEntityName { get; set; }
+        public Guid? RequestId { get; set; }
+        public string SecondaryEntityName { get; set; }
+        public ParameterCollection InputParameters { get; set; }
+        public ParameterCollection OutputParameters { get; set; }
+        public ParameterCollection SharedVariables { get; set; }
+        public Guid UserId { get; set; }
+        public Guid InitiatingUserId { get; set; }
+        public Guid BusinessUnitId { get; set; }
+        public Guid OrganizationId { get; set; }
+        public string OrganizationName { get; set; }
+        public Guid PrimaryEntityId { get; set; }
+        public EntityImageCollection PreEntityImages { get; set; }
+        public EntityImageCollection PostEntityImages { get; set; }
+        public EntityReference OwningExtension { get; set; }
+        public Guid CorrelationId { get; set; }
+        public bool IsExecutingOffline { get; set; }
+        public bool IsOfflinePlayback { get; set; }
+        public bool IsInTransaction { get; set; }
+        public Guid OperationId { get; set; }
+        public DateTime OperationCreatedOn { get; set; }
+        public int Stage { get; set; }
+        public IPluginExecutionContext ParentContext { get; set; }
     }
 }

@@ -47,10 +47,11 @@ export function GroupAdmin() {
         onClick={()=>save.mutate(async()=>{await createGroup(name,owner,description);setName("");setDescription("");setOwner("")})}>作成して受付開始</Button>
     </details>
     {groups.length>0 && <div>設定するグループ
-      <Combobox options={groups.map(g=>({label:g.ds_name,value:g.ds_approvalgroupid}))}
+      <Combobox options={groups.map(g=>({label:g.active ? g.ds_name : g.ds_name+"（受付停止中）",value:g.ds_approvalgroupid}))}
         value={selected} onValueChange={id=>{setSelected(id);setMember("");setRemove("");setPattern("")}} placeholder="グループを選択"/>
     </div>}
     {group && <>
+      {!group.active && <p role="status">このグループは受付を停止しています。提出済みの申請は、今の承認メンバーで判断・閲覧を続けます。</p>}
       <p>承認メンバーは、このグループに提出された過去の申請も閲覧できます。</p>
       {group.approverIds.map(id=><div key={id} className="flex flex-wrap items-center justify-between gap-2 border-b py-2">
         {data?.users.find(u=>u.systemuserid===id)?.fullname || "登録済みユーザー"}

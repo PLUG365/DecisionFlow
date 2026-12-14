@@ -39,7 +39,7 @@ class GroupFlowTests(unittest.TestCase):
         refs = json.loads(raw)["properties"]["connectionReferences"]
         self.assertEqual(refs[ai.DATAVERSE_CONNECTOR]["runtimeSource"], "invoker")
         self.assertIn("Validate_unchanged", flow["Update_application_ai_decision"]["runAfter"])
-        self.assertIn("versionnumber", str(flow["Validate_unchanged"]))
+        self.assertIn("ds_regulationsnapshot", str(flow["Validate_unchanged"]))
 
     def test_copilot_membership_checks_are_scoped_and_exclude_drafts(self):
         raw = chat.build_post_application_message_clientdata()

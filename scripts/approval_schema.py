@@ -31,6 +31,8 @@ def extend_schema(tables, lookups, prefix):
 
 
 def group_privileges(role, table, original, prefix):
+    # Admins are trusted and keep full privileges (2026-12-15 decision: they read
+    # everything). Writes on grouped applications are still checked by the plugin.
     if role == "ds_Admin":
         return original
     entity = table.removeprefix(prefix + "_")

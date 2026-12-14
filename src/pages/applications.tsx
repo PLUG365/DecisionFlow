@@ -165,10 +165,10 @@ export default function ApplicationsPage() {
 
   const columns: TableColumn<ApplicationRow>[] = [
     { key: "ds_name", label: "タイトル", sortable: true,
-      render: (item) => {
+      ...(groupsEnabled ? { render: (item: ApplicationRow) => {
         const destination = approvalGroups.find(g => g.ds_approvalgroupid === item._ds_approvalgroupid_value);
         return <>{item.ds_name}{destination && <div className="text-sm text-muted-foreground">{destination.ds_name}</div>}</>;
-      } },
+      } } : {}) },
     {
       key: "ds_stage",
       label: "ステージ",
@@ -323,7 +323,10 @@ export default function ApplicationsPage() {
   const aiResultDialogConfig = aiResultDialog
     ? getAiResultDialogConfig(aiResultDialog.mode)
     : null;
-  const userOptions = (groupForm ? users.filter(u => group?.approverIds.includes(u.systemuserid)) : deciders)
+  const formAuthorId = editingApplication?._createdby_value ?? systemUserId;
+  const userOptions = (groupForm
+    ? users.filter(u => group?.approverIds.includes(u.systemuserid) && u.systemuserid !== formAuthorId)
+    : deciders)
     .filter((user) => Boolean(user.azureactivedirectoryobjectid?.trim()))
     .map((user) => ({
       value: user.systemuserid,
@@ -381,7 +384,7 @@ export default function ApplicationsPage() {
 
   const validateForm = (stage: ApplicationStageValue) => {
     if (groupForm) {
-      const error = validateRoute(approvalGroups, categories, groupId, formDeciderId, formCategoryId);
+      const error = validateRoute(approvalGroups, categories, groupId, formDeciderId, formCategoryId, formAuthorId);
       if (error) { toast.error(error); return false; }
     }
     const validation = validateApplicationInput({
@@ -706,7 +709,9 @@ export default function ApplicationsPage() {
               setGroupId(id);
               const options = eligiblePatterns(categories,id);
               setFormCategoryId(options.length === 1 ? options[0].ds_categoryid : "");
-              setFormDeciderId(approvalGroups.find(g => g.ds_approvalgroupid === id)?._ds_deciderid_value ?? "");
+              const defaultDecider = approvalGroups.find(g => g.ds_approvalgroupid === id)?._ds_deciderid_value ?? "";
+              // The group's default decider cannot judge their own application.
+              setFormDeciderId(defaultDecider === formAuthorId ? "" : defaultDecider);
               setIsRegulationDialogOpen(false);
             }} />}
           <FormSection title="基本情報">

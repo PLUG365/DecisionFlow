@@ -264,7 +264,8 @@ def build_post_application_message_clientdata() -> str:
     actions["Create_message"]["inputs"]["retryPolicy"] = {"type": "none"}
     actions["List_approval_groups"] = list_records_action(
         f"{PREFIX}_approvalgroups",
-        f"@concat('statecode eq 0 and {PREFIX}_approvalgroupid eq ', {group_id})",
+        # Deactivation stops intake only; existing members keep their role.
+        f"@concat('{PREFIX}_approvalgroupid eq ', {group_id})",
         f"{PREFIX}_approvalgroupid,_{PREFIX}_deciderid_value",
         {"List_actor_participation": ["Succeeded"]},
     )

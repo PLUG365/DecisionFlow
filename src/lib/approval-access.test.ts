@@ -24,6 +24,7 @@ function context(currentSystemUserId: string | null, stage: ApprovalAccessInput[
 }
 
 describe("approval group access", () => {
+  // 2026-12-14 decision: the applicant may reassign after submission as well.
   it.each([
     ["owner", true, false],
     ["guest", false, false],
@@ -34,8 +35,32 @@ describe("approval group access", () => {
       canRead: true, canAskAi: true, canDraftComment: true,
       canPost: true, canMention: true, canAddResource: true,
       canEdit: false, canSubmit: false, canManageParticipants: manager,
-      canChangeDecider: assigned, canRunAiCheck: manager, canDecide: assigned,
+      canChangeDecider: manager, canRunAiCheck: manager, canDecide: assigned,
     });
+  });
+
+  it("lets admins read every application without joining the discussion", () => {
+    const admin = { ...context("admin"), isAdmin: true };
+    expect(getApprovalAccess(admin)).toMatchObject({
+      canRead: true, canAskAi: true, canPost: false, canMention: false,
+      canAddResource: false, canManageParticipants: false, canDecide: false,
+    });
+    expect(getApprovalAccess({ ...admin, application: { ...admin.application, ds_stage: Stage.Draft } }).canRead).toBe(true);
+    // An admin is not notified or mentionable just for being an admin.
+    expect(getCommentRecipients({ ...context("owner"), isAdmin: true }, ["admin"])).not.toContain("admin");
+  });
+
+  it("never lets the applicant decide their own application", () => {
+    const self = context("owner");
+    self.application = { ...self.application, _ds_deciderid_value: "owner" };
+    self.approverIds = ["owner", "peer"];
+    expect(getApprovalAccess(self).canDecide).toBe(false);
+  });
+
+  it("lets the applicant unblock an application whose assignee left the group", () => {
+    const input = { ...context("owner"), approverIds: ["peer"] };
+    expect(getApprovalAccess(input).canChangeDecider).toBe(true);
+    expect(getApprovalAccess({ ...input, currentSystemUserId: "lead" }).canChangeDecider).toBe(false);
   });
 
   it.each(["other", "", " ", null])("G3/G4 denies unrelated or missing identity %s", actor => {

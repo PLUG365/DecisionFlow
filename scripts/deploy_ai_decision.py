@@ -286,7 +286,7 @@ def build_ai_decision_flow_clientdata(connection_refs: dict[str, str], model_id:
     group = f"{app}_{prefix}_approvalgroupid_value']"
     snapshot = f"{app}{prefix}_regulationsnapshot']"
     actions["Get_application"]["inputs"]["parameters"]["$select"] += (
-        f",_{prefix}_approvalgroupid_value,{prefix}_regulationsnapshot,versionnumber,_createdby_value,_{prefix}_deciderid_value"
+        f",_{prefix}_approvalgroupid_value,{prefix}_regulationsnapshot,_createdby_value,_{prefix}_deciderid_value"
     )
     actions["Read_ai_caller"] = _openapi_action("ListRecords", {
         "entityName": "systemusers", "$select": "systemuserid",
@@ -322,19 +322,31 @@ def build_ai_decision_flow_clientdata(connection_refs: dict[str, str], model_id:
     for name in ("List_messages", "List_resources"):
         params = actions[name]["inputs"]["parameters"]
         params["$filter"] = f"_{prefix}_applicationid_value eq @{{{app}{prefix}_applicationid']}}"
-    actions["Read_current_version"] = _openapi_action("GetItem", {
+    # Compare only what the AI read. Comments, resources and read flags also touch the
+    # application's lock column (and so its version number) and must not discard results.
+    inputs = [f"{prefix}_name", f"{prefix}_body", f"{prefix}_duedate", f"{prefix}_stage",
+              f"{prefix}_regulationsnapshot", f"_{prefix}_categoryid_value", f"_{prefix}_approvalgroupid_value"]
+    actions["Read_current_application"] = _openapi_action("GetItem", {
         "entityName": f"{prefix}_applications",
         "recordId": f"@{app}{prefix}_applicationid']",
-        "$select": "versionnumber",
+        "$select": ",".join(inputs),
     }, {"Build_basis_json": ["Succeeded"]})
+    current = "outputs('Read_current_application')?['body/"
+    stale = json.loads(json.dumps(actions["Respond_failure"]))
+    stale["runAfter"] = {}
+    stale["inputs"]["body"]["message"] = "申請内容が変わったため、AI事前確認をやり直してください。"
     actions["Validate_unchanged"] = {
-        "type": "If", "runAfter": {"Read_current_version": ["Succeeded"]},
+        "type": "If", "runAfter": {"Read_current_application": ["Succeeded"]},
         "expression": {"and": [
-            {"not": {"equals": [f"@{app}versionnumber']", None]}},
-            {"equals": [f"@{app}versionnumber']", "@outputs('Read_current_version')?['body/versionnumber']"]},
+            {"equals": [f"@string(coalesce({app}{field}'], ''))", f"@string(coalesce({current}{field}'], ''))"]}
+            for field in inputs
         ]},
         "actions": {},
-        "else": {"actions": {"Stop_stale_result": {"type": "Terminate", "inputs": {"runStatus": "Cancelled"}}}},
+        "else": {"actions": {
+            "Respond_stale": stale,
+            "Stop_stale_result": {"type": "Terminate", "runAfter": {"Respond_stale": ["Succeeded"]},
+                                  "inputs": {"runStatus": "Cancelled"}},
+        }},
     }
     actions["Update_application_ai_decision"]["runAfter"] = {"Validate_unchanged": ["Succeeded"]}
     definition = _workflow_definition(actions=actions, triggers=triggers)

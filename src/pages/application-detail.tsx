@@ -123,6 +123,7 @@ import { useDecisionDraft } from "@/hooks/use-decision-draft";
 import { getOperationErrorMessage } from "@/lib/operation-error";
 import { useNotification } from "@/hooks/use-notification";
 import { getApprovalAccess, getCommentRecipients } from "@/lib/approval-access";
+import { groupsEnabled } from "@/lib/approval-groups";
 import { ApplicationStage, ParticipantRole } from "@/types/decisionflow";
 
 const timelineDotClassName: Record<TimelineEventType, string> = {
@@ -194,8 +195,8 @@ export default function ApplicationDetailPage() {
     ? flowData?.approvalGroups?.find(item => normalizeGuid(item.ds_approvalgroupid) === groupId)
     : undefined;
   const accessInput = useMemo(() => application && groupId ? {
-    application, participants, currentSystemUserId: systemUserId, approverIds: group?.approverIds ?? [],
-  } : undefined, [application, groupId, group, participants, systemUserId]);
+    application, participants, currentSystemUserId: systemUserId, approverIds: group?.approverIds ?? [], isAdmin,
+  } : undefined, [application, groupId, group, participants, systemUserId, isAdmin]);
   const access = accessInput && getApprovalAccess(accessInput);
   const canManagePeople = access?.canManageParticipants ?? true;
   const canManageResources = access?.canAddResource ?? canManageApplicationResources({
@@ -326,9 +327,9 @@ export default function ApplicationDetailPage() {
       label: user.fullname || user.internalemailaddress || "名前なし",
     }));
   const delegationDeciderOptions = (accessInput ? users : deciders)
-    .filter(user => !accessInput || accessInput.approverIds.some(
+    .filter(user => !accessInput || (accessInput.approverIds.some(
       approver => normalizeGuid(approver) === normalizeGuid(user.systemuserid),
-    ))
+    ) && normalizeGuid(user.systemuserid) !== normalizeGuid(application?._createdby_value)))
     .filter(
       (user) =>
         normalizeGuid(user.systemuserid) !==
@@ -435,6 +436,7 @@ export default function ApplicationDetailPage() {
    */
   useEffect(() => {
     setIsResourceFormOpen(false);
+    if (!groupsEnabled) return;
     // Keep unsent messages, recipients, and membership changes scoped to one application.
     setMessageBody("");
     setMentionTargetUserId("");
@@ -599,11 +601,14 @@ export default function ApplicationDetailPage() {
     application,
     currentSystemUserId: systemUserId,
   });
-  const canReassign = (access?.canChangeDecider ?? true) && canReassignApplication({
-    application,
-    currentSystemUserId: systemUserId,
-    isAdmin,
-  });
+  // Grouped applications follow the group policy only (applicant or assignee, after submission).
+  const canReassign = access
+    ? access.canChangeDecider && stage === ApplicationStage.Submitted
+    : canReassignApplication({
+      application,
+      currentSystemUserId: systemUserId,
+      isAdmin,
+    });
   const participantDeleteWaitState = getParticipantDeleteWaitState(
     deleteParticipant.isPending,
   );
@@ -1292,7 +1297,7 @@ export default function ApplicationDetailPage() {
                     <Label>メンション先（任意）</Label>
                     {mentionTargetOptions.length === 0 ? (
                       <div className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                        通知できる相手がいません。
+                        {access ? "通知できる相手がいません。" : "この申請にはまだ自分以外の関係者がいません。"}
                         {canManagePeople && <Button
                           type="button"
                           variant="link"
@@ -1640,7 +1645,7 @@ export default function ApplicationDetailPage() {
       </Tabs>
 
       <FormModal
-        open={canReassign && isDelegationFormOpen}
+        open={(!access || canReassign) && isDelegationFormOpen}
         onOpenChange={(open) => {
           setIsDelegationFormOpen(open);
           if (!open) setRequestedDeciderId("");
@@ -1667,7 +1672,7 @@ export default function ApplicationDetailPage() {
 
       {/* 申請は選択済みで固定する。横断ページと同じモーダルを使い回している。 */}
       <ResourceFormModal
-        open={canManageResources && isResourceFormOpen}
+        open={(!access || canManageResources) && isResourceFormOpen}
         onOpenChange={setIsResourceFormOpen}
         fixedApplicationId={id}
       />

@@ -6,14 +6,16 @@ const client = getClient(dataSourcesInfo)
 const groups = "ds_approvalgroups"
 const members = "ds_approvalmembers"
 
-async function read<T>(table: string) {
-  const result = await client.retrieveMultipleRecordsAsync<T>(table, { filter: "statecode eq 0" })
+// A partial page would silently drop approvers, so anything but a complete read fails.
+async function read<T>(table: string, filter?: string) {
+  const result = await client.retrieveMultipleRecordsAsync<T>(table, filter ? { filter } : {})
   if (!result.success || !result.data || ("nextLink" in result && result.nextLink)) throw new Error("承認グループを全件取得できませんでした。")
   return result.data
 }
 
 export async function listGroups() {
-  const [rows, assignments] = await Promise.all([read<GroupRow>(groups), read<MemberRow>(members)])
+  // Inactive groups are included for read/decide checks on existing applications.
+  const [rows, assignments] = await Promise.all([read<GroupRow>(groups), read<MemberRow>(members, "statecode eq 0")])
   return buildGroups(rows,assignments)
 }
 
@@ -28,10 +30,10 @@ export async function createGroup(name: string, decider: string, description: st
 }
 
 export async function setMembership(groupId: string, userId: string, add: boolean) {
-  const rows = await read<MemberRow>(members)
-  const current = rows.find(m=>m._ds_approvalgroupid_value===groupId && m._ds_userid_value===userId)
+  const rows = await read<MemberRow>(members, "statecode eq 0")
+  const current = rows.filter(m=>m._ds_approvalgroupid_value===groupId && m._ds_userid_value===userId)
   if (add) {
-    if (current) return
+    if (current.length) return
     const record = {
       ds_name: "承認メンバー",
       "ds_approvalgroupid@odata.bind": "/ds_approvalgroups("+groupId+")",
@@ -39,8 +41,12 @@ export async function setMembership(groupId: string, userId: string, add: boolea
     }
     const result = await client.createRecordAsync<typeof record, MemberRow>(members,record)
     if (!result.success) throw new Error("メンバーを追加できませんでした。")
-  } else if (current?.ds_approvalmemberid) {
-    const result = await client.deleteRecordAsync(members,current.ds_approvalmemberid)
+    return
+  }
+  // Remove every matching row so an old duplicate cannot keep the membership alive.
+  for (const row of current) {
+    if (!row.ds_approvalmemberid) continue
+    const result = await client.deleteRecordAsync(members,row.ds_approvalmemberid)
     if (!result.success) throw new Error("メンバーを解除できませんでした。")
   }
 }

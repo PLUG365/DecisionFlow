@@ -212,5 +212,7 @@ export interface ApprovalGroup {
   ds_name: string;
   ds_description?: string;
   _ds_deciderid_value: string;
+  /** False after deactivation: no new applications, existing ones continue. */
+  active: boolean;
   approverIds: string[];
 }

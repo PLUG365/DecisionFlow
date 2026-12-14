@@ -4,7 +4,7 @@
 
 ## ローカル検査
 
-Windows で .NET Framework のコンパイラと既存の CRM SDK CoreAssemblies 9.0.2.60 を使い、ここで `./verify.ps1` を実行する。別のキャッシュ位置の場合は `-SdkDirectory` に SDK と Proxy の DLL があるディレクトリを渡す。SDK の取得・接続・登録は行わない。テストは権限関数の役割・状態の組合せと不許可の列更新を検証する。Dataverse のパイプライン・共有・通知の動作は検査対象外。
+Windows で .NET Framework のコンパイラと既存の CRM SDK CoreAssemblies 9.0.2.60 を使い、ここで `./verify.ps1` を実行する。別のキャッシュ位置の場合は `-SdkDirectory` に SDK と Proxy の DLL があるディレクトリを渡す。SDK の取得・接続・登録は行わない。テストは権限関数の役割・状態の組合せと不許可の列更新に加え、メモリ上の疑似サービスで同期処理を通しで動かす（判断者変更・無効化後の継続・重複所属・判断カード拒否・差し戻し・旧案件の素通し）。疑似サービスは行・共有・チーム所属だけを模したもので、実際のパイプライン（Target に入る列、入れ子の呼び出し、カスケード共有、トランザクション）は検査対象外。
 
 ## 登録設計
 
@@ -14,12 +14,12 @@ Windows で .NET Framework のコンパイラと既存の CRM SDK CoreAssemblies
 | --- | --- |
 | ds_approvalgroup, ds_approvalmember | Create / Update / Delete |
 | ds_application | Create / Update / Delete |
-| ds_message, ds_mention, ds_participant, ds_applicationresource, ds_decision | Create / Update / Delete |
+| ds_message, ds_mention, ds_participant, ds_applicationresource, ds_decision, ds_decisioncard | Create / Update / Delete |
 | ds_delegationrequest | Create / Update / Delete |
 
 実行者は InitiatingUserId で取得。代理人を示す入力列を信用しない。プラグイン内の行取得、アクセスチーム同期、所有権と共有の変更は SYSTEM で行う。内部の行ロック、所有権とステージ更新は親の SharedVariables で対象行に限定する。例外はトランザクションを中断する。管理者でも公開後のグループは削除できない。非アクティブ化は新規受付停止であり、既存の所属を解除する操作とは区別する。
 
-申請は下書きから作成する。提出時にカテゴリの規程本文を ds_regulationsnapshot に保存し、本人と明示した関係者に加えて承認グループのアクセスチームにも共有する。担当変更時は ds_delegationhistory に記録する。提出後の変更は現担当本人に限定する。判断作成時に段階を同期反映する。「差し戻し」の選択肢名は既存の判定に合わせている。下書きに戻るときはグループ共有を外す。
+申請は下書きから作成する。提出時にカテゴリの規程本文を ds_regulationsnapshot に保存し、本人と明示した関係者に加えて承認グループのアクセスチームにも共有する。担当変更時は ds_delegationhistory に記録する。提出後に変更できるのは判断者だけで、起票者か、現在も所属している担当判断者が行える（変更先は現在の承認者に限る）。判断作成時に段階を同期反映する。「差し戻し」の選択肢名は既存の判定に合わせている。下書きに戻るときはグループ共有を外す。
 
 ## 稼働前に人間が確認する事項
 
@@ -28,6 +28,13 @@ Windows で .NET Framework のコンパイラと既存の CRM SDK CoreAssemblies
 - グループ申請に対する旧関係者共有フロー、旧担当変更フロー、判断作成後のステージ再更新、メンションの所有権再変更を停止・分岐する。ロック用 ds_accesslock だけの書き込みで通知などを起動しない。グループ用の有効な本人接続を検証する。Teams の確認カード経路の本人特定・発行・消費は別途検証が必要。
 - 署名・ソリューションへの組み込み、実際の権限・カスケード共有検証、データ移行、トリガーの共存確認は未実施。未設定の既存案件は自動移行しない。実運用の判断前に別環境で G1〜G9 を実施する。
 - 特に所属・関係者の解除直後、代理作成、無効なメンション先、判断の二重登録、担当変更競合、直接の関連付け操作と一括 API を検査する。明示共有の処理時間とデッドロック、同時実行時のロールバックを実測する。関連行が1ページを超える場合は現在の実装では処理を拒否する。
+- 前提: 配信するフローの接続所有者は System Administrator または ds_Admin であること（グループモードでも ds_Admin は従来の全権限を保つ）。ds_Applicant・ds_Decider だけの所有者では、コメント通知・旧案件の共有付与・判断後の段階更新が失敗する。
+- ds_Admin は全件を閲覧でき、Share・Assign も持つ（信頼された役割として扱う）。グループ案件の作成・更新・削除は同期処理が判定するが、Share・Assign は同期処理の対象外。
+- 申請→カテゴリの関連の削除動作（カスケード未指定）と、会話つきグループ下書きの削除が子の Delete 拒否で止まらないこと。親のない子行を `$ref` で後から申請に結び付けたとき Update の同期処理が動くこと。
+- 最優先: PreOperation の Target に modifiedon・ownerid などのシステム列が入らないこと（入ると `Only` と列の検査で作成・更新がすべて拒否される）。内部更新の印が入れ子の呼び出しから `ParentContext.SharedVariables` で見えること。
+- コードアプリで `ds_approvalgroup` と `ds_approvalmember` をデータソースに追加する（`.power/schemas` は Git 管理外のため、フラグONの配信前に環境で追加する。未追加だと画面のデータ読込が失敗する）。
+- フラグONで `deploy_access_flows.py` と `deploy_notification_flows.py` を再配信し、関係者共有と判断の共有付与がグループ未設定の案件だけで動くことを確認する。関係者を外した直後に旧フローが共有を戻さないこと。
+- Copilot・Teams の判断確定（confirm_decision / issue_decision_card）はグループ案件では拒否される。利用者への案内文はフラグON配信時に整える。共有解除フロー（Participant_PreDelete_RevokeAccess）はグループ案件にも呼べてしまう（閲覧を減らす方向のみ）。
 - 個別フローに残る認可・一意性も要確認。投稿再送は同一のリクエストIDを保持すること。AIのバージョン照合と保存の間の競合、カテゴリ改定を跨ぐ再確認、通知失敗後の再送、担当交代通知はこのプラグインだけでは解決しない。
 
 参考 [Microsoft Learn のアクセスチームの共有仕様](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/use-access-teams-owner-teams-collaborate-share-information)

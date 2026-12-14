@@ -638,11 +638,31 @@ def build_decision_created_clientdata(connection_refs: dict[str, str], prefix: s
     if _group_mode():
         # Grouped decisions are already finalized by the synchronous plugin.
         actions["Get_application"]["inputs"]["parameters"]["$select"] += f",_{prefix}_approvalgroupid_value"
+        legacy = {"equals": [f"@empty(outputs('Get_application')?['body/_{prefix}_approvalgroupid_value'])", True]}
         for name in ("If_application_stage_needs_update", "Clear_submitted_at_if_returned_to_draft"):
-            actions[name]["expression"] = {"and": [
-                {"equals": [f"@empty(outputs('Get_application')?['body/_{prefix}_approvalgroupid_value'])", True]},
-                actions[name]["expression"],
-            ]}
+            actions[name]["expression"] = {"and": [legacy, actions[name]["expression"]]}
+        # The plugin shares grouped decisions synchronously. An asynchronous grant here
+        # could restore access for a participant removed in the meantime.
+        grants = {
+            name: actions.pop(name)
+            for name in (
+                "Build_grant_decision_access_to_applicant_payload",
+                "Grant_decision_access_to_applicant",
+                "Grant_decision_access_to_participants",
+            )
+        }
+        grants["Build_grant_decision_access_to_applicant_payload"]["runAfter"] = {}
+        actions["If_legacy_application_grants"] = {
+            "type": "If",
+            "runAfter": {"List_participants": ["Succeeded"]},
+            "expression": legacy,
+            "actions": grants,
+            "else": {"actions": {}},
+        }
+        for action in actions.values():
+            run_after = action.get("runAfter", {})
+            if "Grant_decision_access_to_participants" in run_after:
+                run_after["If_legacy_application_grants"] = run_after.pop("Grant_decision_access_to_participants")
     elif ENABLE_TEAMS:
         actions["Post_to_Teams_channel"] = _post_teams_action(
             teams_body,
@@ -704,7 +724,8 @@ def _comment_notifications(connection_refs: dict[str, str], p: str, *, mention: 
             f"{p}_participantid",
         ),
         "List_approval_groups": _list_records_action(
-            f"{p}_approvalgroups", f"{p}_approvalgroupid eq @{{{group_id}}} and statecode eq 0", assigned,
+            # Deactivation stops intake only; existing members keep their role.
+            f"{p}_approvalgroups", f"{p}_approvalgroupid eq @{{{group_id}}}", assigned,
             {"Read_current_application": ["Succeeded"]},
         ),
         "List_approval_members": _list_records_action(

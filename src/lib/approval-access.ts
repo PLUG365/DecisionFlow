@@ -11,6 +11,8 @@ export interface ApprovalAccessInput {
   participants: readonly Participant[];
   /** Only current members of this application's approval group. */
   approverIds: readonly string[];
+  /** ds_Admin reads every application (2026-12-15) but gains no other right from it. */
+  isAdmin?: boolean;
 }
 
 function contributors({ application, participants }: ApprovalAccessInput) {
@@ -33,15 +35,18 @@ export function getApprovalAccess(input: ApprovalAccessInput) {
   const owner = valid && actor === normalizeGuid(application._createdby_value);
   const approver = valid && !draft && approverIds.some(id => normalizeGuid(id) === actor);
   const assigned = approver && actor === normalizeGuid(application._ds_deciderid_value);
-  const canRead = owner || approver || (valid && contributors(input).includes(actor));
+  const involved = owner || approver || (valid && contributors(input).includes(actor));
+  const canRead = involved || (valid && Boolean(input.isAdmin));
   return {
-    canRead, canAskAi: canRead, canDraftComment: canRead,
-    canPost: canRead, canMention: canRead, canAddResource: canRead,
+    canRead, canAskAi: canRead, canDraftComment: involved,
+    canPost: involved, canMention: involved, canAddResource: involved,
     canEdit: owner && draft, canSubmit: owner && draft,
     canManageParticipants: owner || assigned,
-    canChangeDecider: (owner && draft) || (assigned && submitted),
+    // The applicant may reassign after submission too, so a departed assignee cannot strand it.
+    canChangeDecider: (owner && (draft || submitted)) || (assigned && submitted),
     canRunAiCheck: !decided && (owner || assigned),
-    canDecide: assigned && submitted,
+    // No self-approval, even if an applicant who is an approver ended up assigned.
+    canDecide: assigned && submitted && !owner,
   };
 }
 
@@ -64,7 +69,8 @@ export function getCommentRecipients(input: ApprovalAccessInput, mentionedIds: r
   const recipients = new Set<string>();
   for (const candidate of candidates) {
     const id = normalizeGuid(candidate);
-    if (id && id !== author && getApprovalAccess({ ...input, currentSystemUserId: id }).canRead) {
+    // Evaluate each recipient on their own standing; the author's admin role does not transfer.
+    if (id && id !== author && getApprovalAccess({ ...input, isAdmin: false, currentSystemUserId: id }).canPost) {
       recipients.add(id);
     }
   }

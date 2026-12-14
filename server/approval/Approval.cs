@@ -45,7 +45,8 @@ namespace DecisionFlow
             if (keys.All(AI.Contains)) { Require(Manage && stage != Decided); return; }
             if (stage == Draft && next == Draft) { Require(author && keys.All(Fields.Contains)); return; }
             if (stage == Submitted && next == Submitted) {
-                Require(Decide && keys.All(k => k == "ds_deciderid"));
+                // The applicant may also reassign, so a departed assignee cannot strand it.
+                Require((Decide || author) && keys.All(k => k == "ds_deciderid"));
                 return;
             }
             Require(author && ((stage == Draft && next == Submitted) ||
@@ -113,6 +114,24 @@ namespace DecisionFlow
         {
             Policy.Require(id != Guid.Empty);
             return db.Retrieve(name, id, new ColumnSet(true));
+        }
+        // Returns null for a missing parent instead of failing, so legacy orphans stay untouched.
+        Entity Find(string name, Guid id)
+        {
+            if (id == Guid.Empty) return null;
+            var q = new QueryExpression(name) { ColumnSet = new ColumnSet(true) };
+            q.Criteria.AddCondition(name + "id", ConditionOperator.Equal, id);
+            return db.RetrieveMultiple(q).Entities.FirstOrDefault();
+        }
+        bool Grouped(Entity app)
+        {
+            return app != null && Id(app, Group + "id") != Guid.Empty;
+        }
+        Entity ParentOf(Entity row)
+        {
+            if (table != Mention) return Find(App, Id(row, App + "id"));
+            var message = Find(Message, Id(row, Message + "id"));
+            return message == null ? null : Find(App, Id(message, App + "id"));
         }
         Entity Merge(Entity previous)
         {
@@ -213,6 +232,13 @@ namespace DecisionFlow
                 var row = create ? change : Get(Member, change.Id);
                 var id = Id(row, Group + "id");
                 Lock(Group, id);
+                bool activating = create || (change.Contains("statecode") && Choice(change, "statecode") == 0);
+                if (activating) {
+                    // Serialized by the group lock: one active row per person and group.
+                    var user = Id(row, User);
+                    Policy.Require(user != Guid.Empty && !Related(Member, Group + "id", id).Any(m =>
+                        m.Id != row.Id && Choice(m, "statecode") == 0 && Id(m, User) == user));
+                }
                 c.SharedVariables[Saved] = id;
             } else {
                 Reconcile(Get(Group, (Guid)c.SharedVariables[Saved]));
@@ -248,7 +274,7 @@ namespace DecisionFlow
                 Only(change, Policy.Fields);
                 if (!change.Contains("ds_stage")) change["ds_stage"] = new OptionSetValue(Policy.Draft);
                 Policy.Require(Choice(change, "ds_stage") == Policy.Draft);
-                CheckTarget(change, false);
+                CheckTarget(change, true, false);
                 return;
             }
             var existing = Get(App, change.Id);
@@ -273,7 +299,8 @@ namespace DecisionFlow
             if (stage == Policy.Draft && transition) {
                 change["ds_submittedat"] = null;
             } else {
-                CheckTarget(next, transition && stage == Policy.Submitted);
+                bool submit = transition && stage == Policy.Submitted;
+                CheckTarget(next, submit, submit);
             }
             if (stage == Policy.Draft) {
                 change[Snapshot] = null;
@@ -299,13 +326,22 @@ namespace DecisionFlow
             Share(history, group.GetAttributeValue<EntityReference>(TeamId), true);
         }
 
-        void CheckTarget(Entity app, bool submit)
+        // Deactivation stops intake only: creating and submitting need active settings,
+        // while reassignment of an existing application only needs a current approver.
+        void CheckTarget(Entity app, bool intake, bool submit)
         {
             var group = Lock(Group, Id(app, Group + "id"));
-            Policy.Require(Choice(group, "statecode") == 0 && Members(group).Contains(Id(app, Decider)));
+            Policy.Require(Members(group).Contains(Id(app, Decider)));
+            // No self-approval: the applicant can never be the decider (2026-12-15 decision).
+            Policy.Require(Id(app, Decider) != (create ? actor : Id(app, "createdby")));
+            bool retarget = change.Contains(Category + "id") || change.Contains(Group + "id");
+            // A plain reassignment must not depend on the pattern, which an admin may
+            // since have deleted or re-scoped; otherwise the application is stranded.
+            if (!intake && !retarget) return;
             var category = Get(Category, Id(app, Category + "id"));
             var scope = Id(category, Group + "id");
-            Policy.Require(Choice(category, "statecode") == 0 && (scope == Guid.Empty || scope == group.Id));
+            Policy.Require(scope == Guid.Empty || scope == group.Id);
+            Policy.Require(Choice(group, "statecode") == 0 && Choice(category, "statecode") == 0);
             if (submit) {
                 change[Snapshot] = category.GetAttributeValue<string>("ds_regulationtext");
                 change["ds_submittedat"] = DateTime.UtcNow;
@@ -371,15 +407,23 @@ namespace DecisionFlow
                 if (!c.SharedVariables.Contains(Saved)) return;
                 row = delete ? (Entity)c.SharedVariables[Saved] : Get(table, c.PrimaryEntityId);
             }
-            Entity message = null;
-            if (table == Mention) message = Get(Message, Id(row, Message + "id"));
-            var parentId = Id(message ?? row, App + "id");
-            if (!create && !delete)
-                Policy.Require(!change.Contains(App + "id") && (table != Mention || !change.Contains(Message + "id")));
-            var app = Get(App, parentId);
-            if (Id(app, Group + "id") == Guid.Empty) return;
-            Policy.Require(table != "ds_delegationrequest");
-            if (before) app = Lock(App, parentId);
+            var current = ParentOf(row);
+            // New rows need an existing parent, so nothing can be created unchecked and
+            // attached to a grouped application later.
+            if (create && before) Policy.Require(current != null);
+            if (before && !create && !delete &&
+                (change.Contains(App + "id") || (table == Mention && change.Contains(Message + "id")))) {
+                // Re-parenting is legacy behaviour; it may never cross into or out of a group.
+                Policy.Require(!Grouped(current) && !Grouped(ParentOf(Merge(row))));
+                return;
+            }
+            // Legacy applications and orphaned rows keep the pre-group behaviour.
+            if (!Grouped(current)) return;
+            // Copilot/Teams decision cards are not supported for grouped applications yet.
+            Policy.Require(table != "ds_delegationrequest" && table != "ds_decisioncard");
+            Entity message = table == Mention ? Get(Message, Id(row, Message + "id")) : null;
+            var parentId = current.Id;
+            var app = before ? Lock(App, parentId) : Get(App, parentId);
             var group = before ? Lock(Group, Id(app, Group + "id")) : Get(Group, Id(app, Group + "id"));
             var policy = Permissions(app, group, actor);
             if (before) {
@@ -420,7 +464,10 @@ namespace DecisionFlow
                 bool returned = option.GetAttributeValue<string>("ds_name") == "差し戻し";
                 var patch = new Entity(App, parentId);
                 patch["ds_stage"] = new OptionSetValue(returned ? Policy.Draft : Policy.Decided);
-                if (returned) patch["ds_submittedat"] = null;
+                if (returned) {
+                    patch["ds_submittedat"] = null;
+                    patch[Snapshot] = null;
+                }
                 SystemUpdate(patch);
                 ToggleTeam(app, Get(App, parentId), group);
             }
@@ -433,7 +480,8 @@ namespace DecisionFlow
                     Only(row, "ds_name", "ds_body", "ds_kind", "ds_applicationid", "ds_parentmessageid");
                     Policy.Require(!String.IsNullOrWhiteSpace(row.GetAttributeValue<string>("ds_body")));
                     int kind = Choice(row, "ds_kind");
-                    Policy.Require(kind >= 100000000 && kind <= 100000002);
+                    // System notices (e.g. "added as a participant") only from people who manage participants.
+                    Policy.Require((kind >= 100000000 && kind <= 100000002) || (kind == 100000003 && policy.Manage));
                     var parent = Id(row, "ds_parentmessageid");
                     if (parent != Guid.Empty) Policy.Require(Id(Get(Message, parent), App + "id") == app.Id);
                     break;
@@ -455,7 +503,7 @@ namespace DecisionFlow
                 case Decision:
                     Only(row, "ds_name", "ds_rationale", "ds_decidedat", "ds_aisuggestionatdecision",
                          "ds_decisionoptionid", "ds_applicationid", Decider);
-                    Policy.Require(policy.Decide && Id(row, Decider) == actor &&
+                    Policy.Require(policy.Decide && Id(row, Decider) == actor && Id(app, "createdby") != actor &&
                         !String.IsNullOrWhiteSpace(row.GetAttributeValue<string>("ds_rationale")) &&
                         Choice(Get("ds_decisionoption", Id(row, "ds_decisionoptionid")), "statecode") == 0);
                     row["ds_decidedat"] = DateTime.UtcNow;
