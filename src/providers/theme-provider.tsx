@@ -1,4 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
+import { AstryxRoot } from "./AstryxRoot"
 import { createContext, useEffect, useState } from "react"
 
 export type Theme = "dark" | "light" | "system"
@@ -31,23 +32,23 @@ export function ThemeProvider({
     () => (localStorage.getItem(storageKey) as Theme) || defaultTheme
   )
 
+  const [systemDark, setSystemDark] = useState(
+    () => window.matchMedia("(prefers-color-scheme: dark)").matches
+  )
+  const mode = theme === "system" ? (systemDark ? "dark" : "light") : theme
+
   useEffect(() => {
-    const root = window.document.documentElement
+    const query = window.matchMedia("(prefers-color-scheme: dark)")
+    const update = () => setSystemDark(query.matches)
+    query.addEventListener("change", update)
+    return () => query.removeEventListener("change", update)
+  }, [])
 
+  useEffect(() => {
+    const root = document.documentElement
     root.classList.remove("light", "dark")
-
-    if (theme === "system") {
-      const systemTheme = window.matchMedia("(prefers-color-scheme: dark)")
-        .matches
-        ? "dark"
-        : "light"
-
-      root.classList.add(systemTheme)
-      return
-    }
-
-    root.classList.add(theme)
-  }, [theme])
+    root.classList.add(mode)
+  }, [mode])
 
   const value = {
     theme,
@@ -59,7 +60,7 @@ export function ThemeProvider({
 
   return (
     <ThemeProviderContext.Provider {...props} value={value}>
-      {children}
+      <AstryxRoot mode={mode}>{children}</AstryxRoot>
     </ThemeProviderContext.Provider>
   )
 }

@@ -1,21 +1,23 @@
-import * as React from "react"
-
+import type { ComponentProps } from "react"
+import { TextInput } from "@astryxdesign/core/TextInput"
 import { cn } from "@/lib/utils"
 
-function Input({ className, type, ...props }: React.ComponentProps<"input">) {
-  return (
-    <input
-      type={type}
-      data-slot="input"
-      className={cn(
-        "file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground bg-white dark:bg-gray-900 border-input h-9 w-full min-w-0 rounded-md border px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 disabled:bg-muted md:text-sm",
-        "focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]",
-        "aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive",
-        className
-      )}
-      {...props}
-    />
-  )
+type InputProps = Pick<ComponentProps<"input">, "autoFocus" | "id" | "placeholder" | "aria-label" |
+  "value" | "onChange" | "disabled" | "className" | "ref" | "name" | "required" | "readOnly"> & {
+  type?: "number" | "date" | "text" | "search" | "url" | "email" | "password" | "tel"
 }
 
-export { Input }
+export function Input({ type = "text", className, ...props }: InputProps) {
+  // Keep native date and numeric controls and their locale-specific validation.
+  if (type === "date" || type === "number") {
+    return <input {...props} type={type} data-slot="input"
+      className={cn("w-full min-w-0 rounded-lg border border-input bg-background px-3 focus-visible:ring-2", className, "min-h-12 text-[16px]!")} />
+  }
+
+  const { value, onChange, autoFocus, name, disabled, required, readOnly, ...rest } = props
+  return <TextInput {...rest} type={type} data-slot="input" width="100%"
+    label={props["aria-label"] || props.placeholder || "入力"} isLabelHidden
+    value={String(value ?? "")} onChange={(_, event) => onChange?.(event)}
+    hasAutoFocus={autoFocus} htmlName={name} isDisabled={disabled} isRequired={required} isReadOnly={readOnly}
+    controlClassName={cn(className, "[&_input]:text-[16px]! min-h-12")} />
+}

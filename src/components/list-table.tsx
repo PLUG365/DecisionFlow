@@ -242,17 +242,7 @@ export function ListTable<T extends Record<string, unknown>>({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {paginatedData.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={columns.length}
-                    className="h-24 text-center text-muted-foreground"
-                  >
-                    {emptyMessage}
-                  </TableCell>
-                </TableRow>
-              ) : (
-                paginatedData.map((item, index) => (
+              {paginatedData.map((item, index) => (
                   <TableRow
                     key={index}
                     onClick={() => handleRowClick(item)}
@@ -285,10 +275,12 @@ export function ListTable<T extends Record<string, unknown>>({
                       </TableCell>
                     ))}
                   </TableRow>
-                ))
-              )}
+                ))}
             </TableBody>
           </Table>
+          {paginatedData.length === 0 && (
+            <p className="p-6 text-center text-muted-foreground" role="status">{emptyMessage}</p>
+          )}
         </div>
 
         {/* ページネーション */}

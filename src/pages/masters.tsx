@@ -18,11 +18,12 @@ import {
 } from "@/lib/decisionflow-utils";
 import { isFixedDecisionOptionName } from "@/lib/decision-options";
 import { getOperationErrorMessage } from "@/lib/operation-error";
-import { toast } from "sonner";
+import { useNotification } from "@/hooks/use-notification";
 
 type MasterRow = Record<string, unknown> & { id: string };
 
 export default function MastersPage() {
+  const toast = useNotification();
   const { data: isAdmin, isLoading: isAdminLoading } = useIsAdmin();
   const { data: isDecider, isLoading: isDeciderLoading } = useIsDecider();
   const { data: categories = [] } = useCategories();

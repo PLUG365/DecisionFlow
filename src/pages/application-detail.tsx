@@ -120,7 +120,7 @@ import {
 } from "@/lib/decisionflow-utils";
 import { useDecisionDraft } from "@/hooks/use-decision-draft";
 import { getOperationErrorMessage } from "@/lib/operation-error";
-import { toast } from "sonner";
+import { useNotification } from "@/hooks/use-notification";
 
 const timelineDotClassName: Record<TimelineEventType, string> = {
   created: "bg-slate-400",
@@ -166,6 +166,7 @@ function renderDelegationChange(
 }
 
 export default function ApplicationDetailPage() {
+  const toast = useNotification();
   const { id } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -511,6 +512,7 @@ export default function ApplicationDetailPage() {
     }, DECISION_REFLECTION_POLL_MS);
     return () => window.clearTimeout(timer);
   }, [
+    toast,
     decisionReflection,
     reflectionTick,
     application?.ds_stage,

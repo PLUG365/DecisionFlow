@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { toast } from "sonner";
+import { useNotification } from "@/hooks/use-notification";
 
 import { FormModal, FormSection } from "@/components/form-modal";
 import { Button } from "@/components/ui/button";
@@ -46,6 +46,7 @@ export function ResourceFormModal({
   applicationOptions = [],
   fixedApplicationId,
 }: ResourceFormModalProps) {
+  const toast = useNotification();
   const createResource = useCreateResource();
   const [applicationId, setApplicationId] = useState(fixedApplicationId ?? "");
   const [title, setTitle] = useState("");

@@ -67,7 +67,7 @@ import {
   type ApplicationStageValue,
 } from "@/types/decisionflow";
 import { getOperationErrorMessage } from "@/lib/operation-error";
-import { toast } from "sonner";
+import { useNotification } from "@/hooks/use-notification";
 
 type ApplicationRow = Application & Record<string, unknown>;
 type AiResultDialogState = {
@@ -77,6 +77,7 @@ type AiResultDialogState = {
 };
 
 export default function ApplicationsPage() {
+  const toast = useNotification();
   const navigate = useNavigate();
   const { data: applications = [] } = useApplications();
   const { data: categories = [] } = useCategories();

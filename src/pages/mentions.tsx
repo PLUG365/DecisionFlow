@@ -12,11 +12,12 @@ import {
 } from "@/hooks/use-decisionflow";
 import { getOperationErrorMessage } from "@/lib/operation-error";
 import type { Mention } from "@/types/decisionflow";
-import { toast } from "sonner";
+import { useNotification } from "@/hooks/use-notification";
 
 type MentionRow = Mention & Record<string, unknown>;
 
 export default function MentionsPage() {
+  const toast = useNotification();
   const navigate = useNavigate();
   const { data: mentions = [] } = useMentionsForCurrentUser();
   const { data: messages = [] } = useMessages();

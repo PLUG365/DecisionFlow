@@ -15,11 +15,12 @@ import {
 import { canManageApplicationResources } from "@/lib/decisionflow-utils";
 import { getOperationErrorMessage } from "@/lib/operation-error";
 import { type ApplicationResource } from "@/types/decisionflow";
-import { toast } from "sonner";
+import { useNotification } from "@/hooks/use-notification";
 
 type ResourceRow = ApplicationResource & Record<string, unknown>;
 
 export default function ResourcesPage() {
+  const toast = useNotification();
   const { data: resources = [] } = useResources();
   const { data: applications = [] } = useApplications();
   const { data: isAdmin, isLoading: isAdminLoading } = useIsAdmin();
