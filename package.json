@@ -9,7 +9,8 @@
     "test": "vitest run",
     "test:ai-tooling": "node --test tests/ai-tooling.node.mjs",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "preview:ui": "vite --config vite.preview.config.ts"
   },
   "dependencies": {
     "@astryxdesign/core": "0.7.17",
