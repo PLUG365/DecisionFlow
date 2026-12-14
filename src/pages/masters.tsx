@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useCategories,
   useCreateCategory,
+  useDecisionFlowData,
   useDecisionOptions,
   useDeleteCategory,
   useIsAdmin,
@@ -30,6 +31,7 @@ export default function MastersPage() {
   const { data: isDecider, isLoading: isDeciderLoading } = useIsDecider();
   const { data: categories = [] } = useCategories();
   const { data: decisionOptions = [] } = useDecisionOptions();
+  const { data: flowData } = useDecisionFlowData();
   const createCategory = useCreateCategory();
   const updateCategory = useUpdateCategory();
   const deleteCategory = useDeleteCategory();
@@ -44,7 +46,14 @@ export default function MastersPage() {
     template: item.ds_template,
     regulationText: item.ds_regulationtext,
     sortOrder: item.ds_sortorder,
+    group: item._ds_approvalgroupid_value,
   }));
+  const groupName = (id: unknown) => {
+    if (!id) return "全グループ共通";
+    const group = flowData?.approvalGroups?.find((g) => g.ds_approvalgroupid === id);
+    if (!group) return "登録済みのグループ";
+    return group.active ? group.ds_name : `${group.ds_name}（受付停止中）`;
+  };
   const decisionRows: MasterRow[] = decisionOptions.map((item) => ({
     id: item.ds_decisionoptionid,
     name: item.ds_name,
@@ -54,6 +63,10 @@ export default function MastersPage() {
 
   const categoryColumns: EditableColumn<MasterRow>[] = [
     { key: "name", label: "名前", editable: canEditMasters, type: "text" },
+    // Read-only: a pattern's group is chosen when it is created from the group panel.
+    ...(groupsEnabled
+      ? [{ key: "group", label: "対象グループ", editable: false, type: "text", width: "8rem", render: groupName } satisfies EditableColumn<MasterRow>]
+      : []),
     {
       key: "description",
       label: "説明",
