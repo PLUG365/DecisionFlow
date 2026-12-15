@@ -373,7 +373,7 @@ export function getAiResultDialogConfig(
 ): AiResultDialogConfig {
   if (mode === "submit") {
     return {
-      title: "AI判断結果を確認しましたか？ 🔎",
+      title: "AIの事前確認結果",
       primaryLabel: "本提出",
       showFinalSubmit: true,
       showKeepDraft: true,

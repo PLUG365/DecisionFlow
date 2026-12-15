@@ -749,7 +749,7 @@ describe("AI check feedback helpers", () => {
 
   it("uses final submit actions for submit-time AI result dialog", () => {
     expect(getAiResultDialogConfig("submit")).toEqual({
-      title: "AI判断結果を確認しましたか？ 🔎",
+      title: "AIの事前確認結果",
       primaryLabel: "本提出",
       showFinalSubmit: true,
       showKeepDraft: true,

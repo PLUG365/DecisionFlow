@@ -9,7 +9,6 @@ import { Button } from "./ui/button"
 import { Input } from "./ui/input"
 import { Label } from "./ui/label"
 import { Combobox } from "./ui/combobox"
-import { FormSection } from "./form-modal"
 
 // Use only a dedicated read-only classifier with no knowledge or action tools.
 const classifier = import.meta.env.VITE_DECISIONFLOW_ROUTING_AGENT
@@ -34,9 +33,9 @@ export function GroupPicker({groups,categories,value,onChange}:{
     },
   })
   const group = groups.find(g=>g.ds_approvalgroupid===value)
-  return <FormSection title="申請先">
+  return <div className="min-w-0 space-y-3">
     <div className="space-y-2">
-      <Label>申請先 *</Label>
+      <Label>申請先 <span className="text-xs font-normal text-muted-foreground">・必須</span></Label>
       <Combobox options={open.map(g=>({label:g.ds_name,value:g.ds_approvalgroupid}))}
         placeholder="申請先を選択" value={value} onValueChange={onChange}/>
       {!open.length && <p role="status" className="text-sm text-muted-foreground">受付中のグループがありません。管理者にご確認ください。</p>}
@@ -76,5 +75,5 @@ export function GroupPicker({groups,categories,value,onChange}:{
         })}
       </div>}
     </div>}
-  </FormSection>
+  </div>
 }

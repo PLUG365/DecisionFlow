@@ -6,7 +6,6 @@ import { Info, Pencil, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 
 import { FormColumns, FormModal, FormSection } from "@/components/form-modal";
 import { ListTable, type TableColumn } from "@/components/list-table";
-import { OperationWaitOverlay } from "@/components/operation-wait-overlay";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
@@ -74,6 +73,7 @@ import { useNotification } from "@/hooks/use-notification";
 
 type ApplicationRow = Application & Record<string, unknown>;
 type AiResultDialogState = {
+  recommendation?: string;
   applicationId: string;
   description: string;
   mode: "draft" | "submit";
@@ -415,10 +415,10 @@ export default function ApplicationsPage() {
           setFormStage(ApplicationStage.Draft);
           runAiPreCheck.mutate(savedApplication.ds_applicationid, {
             onSuccess: (applicationWithAi) => {
-              toast.success("AI事前確認を更新しました");
               setAiResultDialog({
                 applicationId: savedApplication.ds_applicationid,
                 mode: "draft",
+                recommendation: applicationWithAi.ds_aidecisionoptiontext?.trim(),
                 description:
                   applicationWithAi.ds_aidecisioncomment ||
                   applicationWithAi.ds_aiapplicationsummary ||
@@ -466,17 +466,18 @@ export default function ApplicationsPage() {
         { id: editingApplication?.ds_applicationid, ...payload },
         {
           onSuccess: (savedApplication) => {
+            setEditingApplication(savedApplication);
             runAiPreCheck.mutate(savedApplication.ds_applicationid, {
               onSuccess: (applicationWithAi) => {
                 setAiResultDialog({
                   applicationId: savedApplication.ds_applicationid,
                   mode: "submit",
+                  recommendation: applicationWithAi.ds_aidecisionoptiontext?.trim(),
                   description:
                     applicationWithAi.ds_aidecisioncomment ||
                     applicationWithAi.ds_aiapplicationsummary ||
                     "AI判断結果を確認しました。",
                 });
-                toast.success("AI判断を確認しました");
                 setIsFormOpen(false);
               },
               onError: (error) =>
@@ -697,13 +698,14 @@ export default function ApplicationsPage() {
           if (!open) resetForm();
         }}
         title={editingApplication ? "申請を編集" : "申請を作成"}
-        description="判断者が読みやすい形で、背景・判断してほしいこと・期限をまとめます。"
+        waitState={aiCheckWaitState}
         maxWidth="3xl"
         onSave={handleSave}
-        saveLabel={editingApplication ? "更新" : "作成"}
+        saveLabel={formStage === ApplicationStage.Submitted ? "AI判断を確認" : "下書き保存"}
         isSaving={isSaving}
       >
-        <div className="space-y-6">
+        <div className="space-y-6 [&_.astryx-selector]:min-h-12 [&_.astryx-selector_button]:text-[16px]! [&_.astryx-selector_span]:text-[16px]!">
+          <div className={groupForm ? "grid gap-4 sm:grid-cols-2" : ""}>
           {groupForm && <GroupPicker groups={approvalGroups} categories={categories} value={groupId}
             onChange={id => {
               if (groupId === id) return;
@@ -716,8 +718,7 @@ export default function ApplicationsPage() {
               setIsRegulationDialogOpen(false);
             }} />}
 
-          <FormSection title={groupForm ? "申請パターン" : "カテゴリ"}>
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Label>
                 {groupForm ? "申請パターン" : "カテゴリ"}
                 {shouldRequireCategoryForSubmission(categories) && (
@@ -752,7 +753,7 @@ export default function ApplicationsPage() {
                 </Button>
               )}
             </div>
-          </FormSection>
+          </div>
 
           <FormSection title="基本情報">
             <div className="space-y-2">
@@ -825,7 +826,7 @@ export default function ApplicationsPage() {
               </div>
             </FormColumns>
             <div className="space-y-2">
-              <Label>ステージ</Label>
+              <Label>保存方法</Label>
               <div className="grid grid-cols-2 gap-2 sm:max-w-sm">
                 {applicantStageOptions.map((stage) => (
                   <label
@@ -844,7 +845,7 @@ export default function ApplicationsPage() {
                       }
                       className="h-4 w-4 accent-primary"
                     />
-                    <span>{stage.label}</span>
+                    <span>{Number(stage.value) === ApplicationStage.Submitted ? "提出する" : stage.label}</span>
                   </label>
                 ))}
               </div>
@@ -853,9 +854,11 @@ export default function ApplicationsPage() {
 
           <div className="flex flex-col gap-2 rounded-md border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-sm text-muted-foreground">
-              下書き保存済みの申請をもとに、提出前のAI事前確認を実行できます。
+              {formStage === ApplicationStage.Submitted
+                ? "AI判断を確認した後に、本提出するか選べます。"
+                : "下書きを保存して、AIに申請内容を確認してもらえます。"}
             </p>
-            <Button
+            {formStage !== ApplicationStage.Submitted && <Button
               type="button"
               variant="outline"
               onClick={handleDraftAiPreCheck}
@@ -863,7 +866,7 @@ export default function ApplicationsPage() {
             >
               <Sparkles className="mr-1.5 h-4 w-4" aria-hidden="true" />
               AI事前確認
-            </Button>
+            </Button>}
           </div>
         </div>
       </FormModal>
@@ -902,24 +905,28 @@ export default function ApplicationsPage() {
           }
         }}
       >
-        <DialogContent className="max-w-xl">
+        <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto" showCloseButton={aiResultDialog?.mode !== "submit"}>
           <DialogHeader>
             <DialogTitle>{aiResultDialogConfig?.title}</DialogTitle>
             <DialogDescription>
-              AI判断結果を確認できます。詳細な根拠やリスクは判断タブで確認してください
-              🔎
+              {aiResultDialog?.mode === "submit" ? "まだ提出されていません。内容を確認して本提出してください。" : "下書きに結果を保存しました。"}
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-[45vh] overflow-y-auto rounded-md border bg-muted/20 p-4 text-sm leading-7 whitespace-pre-wrap">
-            {aiResultDialog?.description || "AI判断結果を確認しました。"}
+          <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
+            <div className="flex flex-wrap items-center gap-3 font-semibold">
+              <Sparkles className="size-5 text-primary" aria-hidden="true" />
+              AIの推奨判断
+              <span className="rounded-md bg-primary/10 px-3 py-1 text-primary">{aiResultDialog?.recommendation || "推奨なし"}</span>
+            </div>
+            <p className="whitespace-pre-wrap break-words leading-7">{aiResultDialog?.description}</p>
           </div>
-          <DialogFooter className="gap-2 sm:justify-between">
+          <DialogFooter className="gap-2 sm:justify-between [&_button]:min-h-11">
             <Button
               type="button"
               variant="outline"
               onClick={handleOpenAiResultDetail}
             >
-              詳細はこちら 🔎
+              根拠・リスクを見る
             </Button>
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               {aiResultDialogConfig?.showKeepDraft && (
@@ -964,11 +971,6 @@ export default function ApplicationsPage() {
         onConfirm={handleDelete}
       />
 
-      <OperationWaitOverlay
-        open={aiCheckWaitState.visible}
-        title={aiCheckWaitState.title}
-        description={aiCheckWaitState.description}
-      />
     </div>
   );
 }
