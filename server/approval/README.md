@@ -30,10 +30,19 @@ Windows で .NET Framework のコンパイラと既存の CRM SDK CoreAssemblies
 - 特に所属・関係者の解除直後、代理作成、無効なメンション先、判断の二重登録、担当変更競合、直接の関連付け操作と一括 API を検査する。明示共有の処理時間とデッドロック、同時実行時のロールバックを実測する。関連行が1ページを超える場合は現在の実装では処理を拒否する。
 - 前提: 配信するフローの接続所有者は System Administrator または ds_Admin であること（グループモードでも ds_Admin は従来の全権限を保つ）。ds_Applicant・ds_Decider だけの所有者では、コメント通知・旧案件の共有付与・判断後の段階更新が失敗する。
 - ds_Admin は全件を閲覧でき、Share・Assign も持つ（信頼された役割として扱う）。グループ案件の作成・更新・削除は同期処理が判定するが、Share・Assign は同期処理の対象外。
-- 申請→カテゴリの関連の削除動作（カスケード未指定）と、会話つきグループ下書きの削除が子の Delete 拒否で止まらないこと。親のない子行を `$ref` で後から申請に結び付けたとき Update の同期処理が動くこと。
+- 申請→カテゴリの関連の削除動作（カスケード未指定）。連鎖削除を適用した環境で、メンション・返信の削除順と ParentContext の鎖、一般利用者（ds_ ロール）が会話つき下書きを削除できること（連鎖先の削除権限が要らないこと）、関係者削除時に動く旧フロー（Participant_PreDelete_RevokeAccess）が連鎖削除で失敗しないこと。親のない子行を `$ref` で後から申請に結び付けたとき Update の同期処理が動くこと。
 - 確認済み（2026-12-15 DevTest の診断用プラグイン）: PreOperation の Target には作成時 createdby・createdon・modifiedby・modifiedon・modifiedonbehalfby・ownerid・owningbusinessunit・owninguser・statecode・statuscode、更新時 modifiedby・modifiedon・modifiedonbehalfby が入る。`CreateOrganizationService(null)` からの入れ子更新は深さ2、UserId・InitiatingUserId とも SYSTEM。親が実行中に足した SharedVariables は子の ParentContext から見えず、要求の tag は子の SharedVariables に届く（利用者も Web API の `?tag=` で送れる）。旧設計は最初のグループ作成で拒否されたため、上記の判定に作り直した。
 - 2026-12-15 再配信の結果（管理者1人での確認、30項目中29項目が想定どおり）: グループ作成・チーム紐付け・編集時のロック・提出・チーム共有・取り下げ時の共有解除・投稿の所有者移管・If-Match 付き更新が通り、偽の tag・自己承認・無効化は拒否された。利用者が付けた tag は入れ子の呼び出しに引き継がれる（プラグインが自分の tag を付けると「同じキー」エラーで止まる＝閉じる側）。ds_ の行へ SYSTEM で書く別の部品は環境に無い（PartnerLedger は pl_ のみ）ので、設計に戻る条件には当たらない。プラグイン有効中はグループなしの申請を新規作成できないため、有効化はコードアプリのフラグON配信と同時に行う。
-- 未解決: 申請と子テーブルの関連は削除時 RemoveLink（子を消さずに紐付けを外す）。グループ案件の下書きに投稿・関係者・資料が付いていると、外す更新を付け替え禁止の判定が拒否し、下書きを削除できない。
+- 下書きの削除（2026-12-15 決定: 会話・関係者・資料・判断・担当変更履歴ごと削除）。DevTest の観測では、申請の Delete は SYSTEM で動き、関連の連鎖（子の削除・紐付け解除）は申請の PreOperation より前に、深さ1・SYSTEM 実行・InitiatingUserId＝削除した本人で行われる。子からは ParentContext に申請の Delete（stage 30、申請の ID つき）が見える。削除中の申請への入れ子のロック更新は通る。設計は次のとおり。
+
+  | 項目 | 内容 |
+  | --- | --- |
+  | 連鎖 | `scripts/migrate_cascade_delete.py` で申請→子と投稿→メンションの Delete を Cascade にする。返信は自己参照のため RemoveLink のまま |
+  | 子で通す条件 | 削除（または返信の親を外す更新）で、実行者が SYSTEM、ParentContext の鎖に「この申請の Delete」があり、削除した本人が起票者で、申請が下書き |
+  | 最終確認 | 申請の PreOperation がロックの下で起票者・下書きを確認する。拒否すれば連鎖ごと巻き戻る |
+  | 拒否が続くもの | 起票者以外・提出後・判断後の削除、投稿や判断を1件だけ直接消すこと、返信の親を直接外すこと |
+  | 旧方式 | 連鎖は全申請に効くため、プラグイン有効中は旧方式も下書きだけ削除できる |
+  | 試験 | 疑似環境に連鎖の順序と巻き戻しを入れ、拒否時に子が残ること、子の段階の各条件が単独で効くことを確かめる |
 - 再配信後に最初に確認: プラグインの `WhoAmI` が返す ID が入れ子更新の UserId（SYSTEM）と一致すること（不一致なら内部更新が拒否され、グループ作成が失敗する＝閉じる側に倒れる）。作成時に入るシステム列の値が既定値（本人・本人の部署・状態0・状態理由1）であること。PreOperation で SharedVariables に置いた値が同じ要求の PostOperation で読めること（読めないときは全操作を拒否する＝閉じる側に倒す）。外側の要求に付けた `?tag=` が、tag なしの入れ子の SYSTEM 更新の SharedVariables に引き継がれないこと（引き継がれ、かつ ds_ 行へ SYSTEM で書く別の部品がある場合は、この判定の前提が崩れるので設計に戻る）。各テーブルで作成時の Target のキーを記録する（既定値の列が入るか）。PreOperation で自分の行をロック更新するため、If-Match 付きの更新が競合エラーにならないこと。子行の所有者変更が別の入れ子処理を起こさないこと。
 - コードアプリで `ds_approvalgroup` と `ds_approvalmember` をデータソースに追加する（`.power/schemas` は Git 管理外のため、フラグONの配信前に環境で追加する。未追加だと画面のデータ読込が失敗する）。
 - フラグONで `deploy_access_flows.py` と `deploy_notification_flows.py` を再配信し、関係者共有と判断の共有付与がグループ未設定の案件だけで動くことを確認する。関係者を外した直後に旧フローが共有を戻さないこと。

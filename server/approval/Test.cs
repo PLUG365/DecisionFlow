@@ -152,6 +152,16 @@ internal static class Test
             row["ds_deciderid"] = Ref("systemuser", actor);
             return Run("Create", row, actor);
         }
+        // A platform operation inside the cascade of deleting application appId.
+        Guid InCascade(string message, Entity row, Guid appId, Guid initiating, Guid? user = null)
+        {
+            var core = new FakeContext {
+                MessageName = "Delete", PrimaryEntityName = "ds_application", PrimaryEntityId = appId, Stage = 30,
+                Depth = 1, UserId = FakeDb.System, InitiatingUserId = initiating, SharedVariables = new ParameterCollection(),
+            };
+            // The fake runs every Delete as SYSTEM, as observed; an Update keeps the given user.
+            return db.Send(message, row, user ?? FakeDb.System, 1, core, null, initiating);
+        }
         void SetState(string name, Guid id, int state)
         {
             var patch = Patch(name, id);
@@ -348,6 +358,91 @@ internal static class Test
             Reject(() => NewApplication(author));
             Decide(app, second, approve);
             Check(Row("ds_application", app).GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Decided);
+
+            // 2026-12-15 decision: the author deletes a grouped draft together with everything
+            // under it, including a send-back decision and the delegation history.
+            var doomed = NewApplication(lead);
+            Submit(doomed);
+            Reassign(doomed, second, author);
+            var question = Message(doomed, second, 100000000);
+            Decide(doomed, second, sendBack);
+            var helper = new Entity("ds_participant");
+            helper["ds_name"] = "関係者";
+            helper["ds_applicationid"] = Ref("ds_application", doomed);
+            helper["ds_userid"] = Ref("systemuser", contributor);
+            Run("Create", helper, author);
+            var reply = new Entity("ds_message");
+            reply["ds_name"] = "返信";
+            reply["ds_body"] = "回答";
+            reply["ds_kind"] = new OptionSetValue(100000000);
+            reply["ds_applicationid"] = Ref("ds_application", doomed);
+            reply["ds_parentmessageid"] = Ref("ds_message", question);
+            var replyId = Run("Create", reply, contributor);
+            var notice = new Entity("ds_mention");
+            notice["ds_name"] = "メンション";
+            notice["ds_messageid"] = Ref("ds_message", replyId);
+            notice["ds_targetuserid"] = Ref("systemuser", author);
+            Run("Create", notice, contributor);
+            var link = new Entity("ds_applicationresource");
+            link["ds_name"] = "資料";
+            link["ds_url"] = "https://example.invalid/doc";
+            link["ds_applicationid"] = Ref("ds_application", doomed);
+            Run("Create", link, author);
+            Func<int> remaining = () =>
+                db.Children("ds_message", "ds_applicationid", doomed) + db.Children("ds_participant", "ds_applicationid", doomed) +
+                db.Children("ds_applicationresource", "ds_applicationid", doomed) + db.Children("ds_decision", "ds_applicationid", doomed) +
+                db.Children("ds_delegationhistory", "ds_applicationid", doomed) + db.Children("ds_mention", "ds_messageid", replyId);
+            int before = remaining();
+            Check(before == 7);
+
+            // Nobody else deletes it, and single rows cannot be picked off; every denial rolls back.
+            Reject(() => Run("Delete", Patch("ds_application", doomed), contributor));
+            Reject(() => Run("Delete", Patch("ds_application", doomed), second));
+            Reject(() => Run("Delete", Patch("ds_application", doomed), admin));
+            Reject(() => Run("Delete", Patch("ds_message", question), author));
+            Reject(() => Run("Delete", Patch("ds_decision", db.First("ds_decision", "ds_applicationid", doomed)), author));
+            var detach = Patch("ds_message", replyId);
+            detach["ds_parentmessageid"] = null;
+            Reject(() => Run("Update", detach, author));
+            Check(remaining() == before && db.Count("ds_application") > 0 && Row("ds_application", doomed) != null);
+            // A submitted or decided application is never deleted, children included.
+            int decidedChildren = db.Children("ds_message", "ds_applicationid", app) + db.Children("ds_decision", "ds_applicationid", app);
+            Reject(() => Run("Delete", Patch("ds_application", app), author));
+            Check(db.Children("ds_message", "ds_applicationid", app) + db.Children("ds_decision", "ds_applicationid", app) == decidedChildren);
+
+            Run("Delete", Patch("ds_application", doomed), author);
+            Check(remaining() == 0 && !db.Exists("ds_application", doomed) && !db.Exists("ds_message", replyId));
+
+            // The child-side cascade check on its own (the application's PreOperation is the second line).
+            var target = NewApplication(lead);
+            var first = Message(target, author, 100000000);
+            var spare = Message(target, author, 100000000);
+            Reject(() => InCascade("Delete", Patch("ds_message", first), Guid.NewGuid(), author));
+            Reject(() => InCascade("Delete", Patch("ds_message", first), target, contributor));
+            var rewrite = Patch("ds_message", first);
+            rewrite["ds_body"] = "改変";
+            Reject(() => InCascade("Update", rewrite, target, author));
+            var unlinkAsUser = Patch("ds_message", first);
+            unlinkAsUser["ds_parentmessageid"] = null;
+            Reject(() => InCascade("Update", unlinkAsUser, target, author, author));
+            var unlinkAsSystem = Patch("ds_message", first);
+            unlinkAsSystem["ds_parentmessageid"] = null;
+            InCascade("Update", unlinkAsSystem, target, author);
+            InCascade("Delete", Patch("ds_message", spare), target, author);
+            Check(!db.Exists("ds_message", spare));
+            Submit(target);
+            Reject(() => InCascade("Delete", Patch("ds_message", first), target, author));
+            Check(db.Exists("ds_message", first));
+
+            // Legacy applications: drafts go with their conversation, decided ones are kept.
+            var legacyDraft = db.Seed("ds_application", "ds_stage", new OptionSetValue(Policy.Draft));
+            db.Seed("ds_message", "ds_applicationid", Ref("ds_application", legacyDraft));
+            Run("Delete", Patch("ds_application", legacyDraft), outsider);
+            Check(db.Children("ds_message", "ds_applicationid", legacyDraft) == 0);
+            var legacyDone = db.Seed("ds_application", "ds_stage", new OptionSetValue(Policy.Decided));
+            db.Seed("ds_decision", "ds_applicationid", Ref("ds_application", legacyDone));
+            Reject(() => Run("Delete", Patch("ds_application", legacyDone), outsider));
+            Check(db.Children("ds_decision", "ds_applicationid", legacyDone) == 1);
         }
     }
 
@@ -414,21 +509,90 @@ internal static class Test
             return shares.Keys.Any(k => k.StartsWith(prefix) && k.EndsWith(":" + principal));
         }
 
-        // One request through the pipeline: stamping, PreOperation, the write, PostOperation.
+        // Relationship delete behaviour after migrate_cascade_delete.py (2026-12-15 decision).
+        static readonly string[][] Relations = {
+            new[] { "ds_application", "ds_message", "ds_applicationid", "Cascade" },
+            new[] { "ds_application", "ds_participant", "ds_applicationid", "Cascade" },
+            new[] { "ds_application", "ds_applicationresource", "ds_applicationid", "Cascade" },
+            new[] { "ds_application", "ds_decision", "ds_applicationid", "Cascade" },
+            new[] { "ds_application", "ds_decisioncard", "ds_applicationid", "Cascade" },
+            new[] { "ds_application", "ds_delegationrequest", "ds_applicationid", "Cascade" },
+            new[] { "ds_application", "ds_delegationhistory", "ds_applicationid", "Cascade" },
+            new[] { "ds_message", "ds_mention", "ds_messageid", "Cascade" },
+            new[] { "ds_message", "ds_message", "ds_parentmessageid", "RemoveLink" },
+            new[] { "ds_delegationrequest", "ds_delegationhistory", "ds_delegationrequestid", "RemoveLink" },
+        };
+        int open;
+
+        // One client request is one transaction: a denial anywhere rolls every write back.
         internal Guid Send(string message, Entity target, Guid user, int depth, IPluginExecutionContext parent,
                            string tag, Guid? initiating = null)
+        {
+            if (open++ > 0) {
+                try { return Pipeline(message, target, user, depth, parent, tag, initiating ?? user); }
+                finally { open--; }
+            }
+            var savedRows = rows.ToDictionary(t => t.Key, t => t.Value.ToDictionary(r => r.Key, r => Clone(r.Value)));
+            var savedShares = new Dictionary<string, AccessRights>(shares);
+            try {
+                return Pipeline(message, target, user, depth, parent, tag, initiating ?? user);
+            } catch {
+                rows.Clear();
+                foreach (var t in savedRows) rows[t.Key] = t.Value;
+                shares.Clear();
+                foreach (var s in savedShares) shares[s.Key] = s.Value;
+                throw;
+            } finally {
+                open--;
+            }
+        }
+
+        // Stamping, PreOperation, the write, PostOperation. Observed for Delete (2026-12-15):
+        // the platform runs it as SYSTEM, performs the relationship cascade before PreOperation,
+        // and its stage-30 context is the ParentContext of both its own steps and the cascade.
+        Guid Pipeline(string message, Entity target, Guid user, int depth, IPluginExecutionContext parent,
+                      string tag, Guid initiating)
         {
             var shared = new ParameterCollection();
             if (tag != null) shared["tag"] = tag;
             Stamp(message, target, user);
             Guid id = target.Id;
             bool hooked = Registered.Contains(target.LogicalName);
-            if (hooked) Hook(message, target, user, initiating ?? user, depth, parent, shared, 20, id);
+            if (message == "Delete") {
+                var core = new FakeContext {
+                    MessageName = "Delete", PrimaryEntityName = target.LogicalName, PrimaryEntityId = id, Stage = 30,
+                    Depth = depth, UserId = System, InitiatingUserId = initiating,
+                    SharedVariables = new ParameterCollection(), ParentContext = parent,
+                };
+                foreach (var rel in Relations.Where(r => r[0] == target.LogicalName)) {
+                    var children = Table(rel[1]).Values.Where(r => r.Contains(rel[2]) && Key(r[rel[2]]) == id)
+                        .Select(r => r.Id).ToList();
+                    foreach (var child in children) {
+                        if (!Table(rel[1]).ContainsKey(child)) continue;
+                        var row = new Entity(rel[1], child);
+                        if (rel[3] == "RemoveLink") row[rel[2]] = null;
+                        Pipeline(rel[3] == "Cascade" ? "Delete" : "Update", row, System, depth, core, null, initiating);
+                    }
+                }
+                if (hooked) Hook(message, target, System, initiating, depth, core, shared, 20, id);
+                Delete(target.LogicalName, id);
+                if (hooked) Hook(message, target, System, initiating, depth, core, shared, 40, id);
+                return id;
+            }
+            if (hooked) Hook(message, target, user, initiating, depth, parent, shared, 20, id);
             if (message == "Create") id = Create(target);
-            else if (message == "Update") Update(target);
-            else Delete(target.LogicalName, id);
-            if (hooked) Hook(message, target, user, initiating ?? user, depth, parent, shared, 40, id);
+            else Update(target);
+            if (hooked) Hook(message, target, user, initiating, depth, parent, shared, 40, id);
             return id;
+        }
+        internal bool Exists(string name, Guid id) { return Table(name).ContainsKey(id); }
+        internal Guid First(string name, string field, Guid id)
+        {
+            return Table(name).Values.First(r => r.Contains(field) && Key(r[field]) == id).Id;
+        }
+        internal int Children(string name, string field, Guid id)
+        {
+            return Table(name).Values.Count(r => r.Contains(field) && Key(r[field]) == id);
         }
 
         static void Stamp(string message, Entity target, Guid user)

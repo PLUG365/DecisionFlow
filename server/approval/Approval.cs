@@ -187,8 +187,35 @@ namespace DecisionFlow
                 !c.SharedVariables.TryGetValue("tag", out tag) || !(tag is string) ||
                 (string)tag != InternalTag(table, change.Id) || c.UserId != c.InitiatingUserId ||
                 !ClientKeys().All(InternalColumns.Contains)) return false;
+            return c.UserId == SystemUser();
+        }
+        Guid system;
+        Guid SystemUser()
+        {
             // db is CreateOrganizationService(null), i.e. SYSTEM.
-            return c.UserId == ((WhoAmIResponse)db.Execute(new WhoAmIRequest())).UserId;
+            if (system == Guid.Empty) system = ((WhoAmIResponse)db.Execute(new WhoAmIRequest())).UserId;
+            return system;
+        }
+
+        // Deleting an application makes the platform delete its children (and unlink replies)
+        // as SYSTEM before the application's own PreOperation; observed in DevTest 2026-12-15,
+        // with that Delete's stage-30 context, carrying the application id, in the ParentContext
+        // chain. Only that cascade passes here: the author's grouped draft, a delete of a row or
+        // the unlink of a reply. The application's PreOperation then re-checks author and Draft
+        // under its lock, and a denial there rolls the whole cascade back. A direct delete of a
+        // single row has only its own Delete in the chain, so it is still evaluated normally.
+        bool Cascade(Entity app)
+        {
+            bool unlink = table == Message && !create && !delete &&
+                ClientKeys().SequenceEqual(new[] { "ds_parentmessageid" }) &&
+                change.GetAttributeValue<EntityReference>("ds_parentmessageid") == null;
+            if ((!delete && !unlink) || Choice(app, "ds_stage") != Policy.Draft || Id(app, "createdby") != actor) return false;
+            bool deleting = false;
+            var parent = c.ParentContext;
+            for (int level = 0; parent != null && level < 8; level++, parent = parent.ParentContext)
+                deleting |= parent.MessageName == "Delete" && parent.PrimaryEntityName == App &&
+                            parent.PrimaryEntityId == app.Id;
+            return deleting && c.UserId == SystemUser();
         }
         void SystemUpdate(Entity patch)
         {
@@ -336,6 +363,9 @@ namespace DecisionFlow
             }
             var existing = Get(App, change.Id);
             if (Id(existing, Group + "id") == Guid.Empty) {
+                // Deleting also deletes the children (cascade), so only drafts may go; decided
+                // applications keep their decisions.
+                if (delete) { Policy.Require(Choice(existing, "ds_stage") == Policy.Draft); return; }
                 // Do not silently convert old records, even when invoked via direct API.
                 Policy.Require(!change.Contains(Group + "id") && !change.Contains(Snapshot) && !change.Contains(LockColumn));
                 return;
@@ -476,6 +506,7 @@ namespace DecisionFlow
             }
             // Legacy applications and orphaned rows keep the pre-group behaviour.
             if (!Grouped(current)) return;
+            if (before && Cascade(current)) return;
             // Copilot/Teams decision cards are not supported for grouped applications yet.
             Policy.Require(table != "ds_delegationrequest" && table != "ds_decisioncard");
             Entity message = table == Mention ? Get(Message, Id(row, Message + "id")) : null;

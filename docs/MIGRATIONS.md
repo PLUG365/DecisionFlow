@@ -1,6 +1,39 @@
 # DecisionFlow Migrations
 
-> 最終更新: 2026-05-22
+> 最終更新: 2026-12-15
+
+## 2026-12-15 申請削除時の子レコード Cascade Delete（承認グループ向け・未適用）
+
+### 背景（削除連鎖）
+
+承認グループ案件の下書きは、会話・関係者・資料・判断・担当変更履歴ごと削除できる（2026-12-15 決定）。従来の RemoveLink（子を残して紐付けだけ外す）では、紐付け解除を承認グループのプラグインが付け替えとして拒否し、子のある下書きを削除できなかった。
+
+### 対象（削除連鎖）
+
+- `ds_message_ds_application`、`ds_participant_ds_application`、`ds_applicationresource_ds_application`、`ds_decision_ds_application`、`ds_decisioncard_ds_application`、`ds_delegationrequest_ds_application`、`ds_delegationhistory_ds_application`、`ds_mention_ds_message`: Delete = Cascade
+- 返信 `ds_message_ds_message_parent` は自己参照のため RemoveLink のまま（プラグインが連鎖の中の紐付け解除だけ通す）
+- 旧方式（グループなし）の申請にも効く。プラグイン有効中は旧方式も下書きだけ削除できる（判断済みの判断を守る）
+
+### 実行手順（削除連鎖）
+
+旧方式にも影響する。プラグインが無効だと、判断済み申請の削除で判断記録も消える。設定を戻しても削除済みデータは復元されない。
+
+1. 対象環境と8件の変更前設定を確認し、復旧手段と作業時間帯を人が承認する。申請と子行への書き込みを止め、他のスキーマ変更も止める。
+2. 新版プラグインを先に有効化し、申請の削除を同期で保護していることを確認する。スクリプトはプラグインの稼働を検査しない。
+3. 8件が RemoveLink または Cascade のときだけ適用する。更新は1件ずつで、一括で巻き戻せない。失敗時は書き込み停止と保護を維持し、引数なしで現状を読み直す。変更前と比較し、他の連鎖設定に差異がないことを確認してから再実行する。Cascade 済みの関連は飛ばす。
+4. 8件の設定と返信の RemoveLink を確認し、試験用データで削除の成功・拒否と子行の状態を確認してから利用を再開する。プラグインを無効に戻す場合は、先に関連設定を変更前に戻して確認する。
+
+```powershell
+py scripts/migrate_cascade_delete.py          # 現在の設定を表示するだけ
+py scripts/migrate_cascade_delete.py --apply  # Delete=Cascade に変更
+```
+
+### 検証（削除連鎖）
+
+```powershell
+py -m unittest tests.test_cascade_delete_migration
+./server/approval/verify.ps1
+```
 
 ## 2026-05-22 ds_decision 閲覧権限補正
 
