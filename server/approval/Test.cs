@@ -219,6 +219,36 @@ internal static class Test
             Reject(() => db.Send("Delete", Patch("ds_message", firstPost), FakeDb.System, 2, null,
                 Operation.InternalTag("ds_message", firstPost)));
             Check(db.Count("ds_message") == 1);
+            // The business unit stamped on an owner change passes only with that owner change,
+            // only alone, and only on the plugin's own row-scoped SYSTEM write.
+            var postTag = Operation.InternalTag("ds_message", firstPost);
+            var unitOnly = Patch("ds_message", firstPost);
+            unitOnly["owningbusinessunit"] = Ref("businessunit", FakeDb.Unit);
+            Reject(() => db.Send("Update", unitOnly, FakeDb.System, 2, null, postTag));
+            var ownerAndBody = Patch("ds_message", firstPost);
+            ownerAndBody["ownerid"] = Ref("systemuser", author);
+            ownerAndBody["ds_body"] = "書き換え";
+            Reject(() => db.Send("Update", ownerAndBody, FakeDb.System, 2, null, postTag));
+            var clientOwner = Patch("ds_message", firstPost);
+            clientOwner["ownerid"] = Ref("systemuser", lead);
+            Reject(() => db.Send("Update", clientOwner, lead, 1, null, postTag));
+            var nestedOwner = Patch("ds_message", firstPost);
+            nestedOwner["ownerid"] = Ref("systemuser", lead);
+            Reject(() => db.Send("Update", nestedOwner, lead, 2, null, postTag));
+            var foreignOwner = Patch("ds_message", firstPost);
+            foreignOwner["ownerid"] = Ref("systemuser", lead);
+            Reject(() => db.Send("Update", foreignOwner, FakeDb.System, 2, null,
+                Operation.InternalTag("ds_message", Guid.NewGuid())));
+            Check(Row("ds_message", firstPost).GetAttributeValue<EntityReference>("ownerid").Id == author);
+            Check(Row("ds_message", firstPost).GetAttributeValue<string>("ds_body") != "書き換え");
+            // A client-sent tag blocks the owner move, so the whole post is denied and rolled back.
+            var taggedPost = new Entity("ds_message");
+            taggedPost["ds_name"] = "投稿";
+            taggedPost["ds_body"] = "本文";
+            taggedPost["ds_kind"] = new OptionSetValue(100000000);
+            taggedPost["ds_applicationid"] = Ref("ds_application", app);
+            Reject(() => Run("Create", taggedPost, lead, "client"));
+            Check(db.Count("ds_message") == 1);
             Check(Row("ds_application", app).GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Submitted);
             // PostOperation without its PreOperation (state lost between stages) fails closed.
             var orphanPost = Patch("ds_application", app);
@@ -604,6 +634,10 @@ internal static class Test
             target["modifiedby"] = who;
             target["modifiedon"] = DateTime.UtcNow;
             target["modifiedonbehalfby"] = null;
+            // Observed in DevTest 2026-12-16: an owner change also carries the new owner's
+            // business unit in the PreOperation Target (owninguser/owningteam are not added).
+            if (message == "Update" && target.Contains("ownerid") && !target.Contains("owningbusinessunit"))
+                target["owningbusinessunit"] = new EntityReference("businessunit", Unit);
             if (message != "Create") return;
             target["createdby"] = who;
             target["createdon"] = DateTime.UtcNow;
@@ -647,6 +681,10 @@ internal static class Test
 
             Guid Nested(string message, Entity target, string tag)
             {
+                // Observed in DevTest 2026-12-16: a tagged request from a context that already
+                // holds a "tag" fails with "An item with the same key has already been added."
+                if (tag != null && caller.SharedVariables.Contains("tag"))
+                    throw new InvalidOperationException("An item with the same key has already been added.");
                 return db.Send(message, target, System, caller.Depth + 1, Visible(caller), tag);
             }
             public Guid Create(Entity entity) { return Nested("Create", entity, null); }

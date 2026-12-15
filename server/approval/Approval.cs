@@ -183,10 +183,14 @@ namespace DecisionFlow
         bool IsInternal()
         {
             object tag;
+            // An owner change also carries the new owner's business unit in Target (observed in
+            // DevTest 2026-12-16), so that column passes only together with ownerid.
+            bool owner = change.Contains("ownerid");
             if (c.MessageName != "Update" || c.Depth <= 1 ||
                 !c.SharedVariables.TryGetValue("tag", out tag) || !(tag is string) ||
                 (string)tag != InternalTag(table, change.Id) || c.UserId != c.InitiatingUserId ||
-                !ClientKeys().All(InternalColumns.Contains)) return false;
+                !ClientKeys().All(k => InternalColumns.Contains(k) || (owner && k == "owningbusinessunit")))
+                return false;
             return c.UserId == SystemUser();
         }
         Guid system;
@@ -219,6 +223,9 @@ namespace DecisionFlow
         }
         void SystemUpdate(Entity patch)
         {
+            // A request that already carries a tag cannot send ours (the platform fails with a
+            // duplicate key, observed 2026-12-16); deny it plainly instead.
+            Policy.Require(!c.SharedVariables.Contains("tag"));
             var request = new UpdateRequest { Target = patch };
             request.Parameters["tag"] = InternalTag(patch.LogicalName, patch.Id);
             db.Execute(request);
