@@ -16,6 +16,7 @@ import {
   getApplicationBodyPlaceholder,
   getApplicationDecisionDetailPath,
   getDecisionNextApplicationStage,
+  isDecisionHidingApplicationFromDecider,
   getDeciderQueueApplications,
   getDeciderQueueColumnKey,
   getDecisionReflectionWaitState,
@@ -799,6 +800,23 @@ describe("getDecisionNextApplicationStage", () => {
   it("returns decided for regular decision options", () => {
     expect(getDecisionNextApplicationStage("承認")).toBe(100000004);
     expect(getDecisionNextApplicationStage(undefined)).toBe(100000004);
+  });
+});
+
+describe("isDecisionHidingApplicationFromDecider", () => {
+  it("is true only for a send-back on a grouped application", () => {
+    expect(
+      isDecisionHidingApplicationFromDecider({ grouped: true, nextStage: 100000000 }),
+    ).toBe(true);
+  });
+
+  it("is false for a grouped approval and for legacy applications", () => {
+    expect(
+      isDecisionHidingApplicationFromDecider({ grouped: true, nextStage: 100000004 }),
+    ).toBe(false);
+    expect(
+      isDecisionHidingApplicationFromDecider({ grouped: false, nextStage: 100000000 }),
+    ).toBe(false);
   });
 });
 

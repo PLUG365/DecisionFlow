@@ -75,6 +75,7 @@ import {
   getAiCheckWaitState,
   getDecisionNextApplicationStage,
   getDecisionReflectionWaitState,
+  isDecisionHidingApplicationFromDecider,
   isDecisionReflectedOnApplication,
   resolveDecisionReflectionPhase,
   isApplicationReturnedForRevision,
@@ -717,13 +718,26 @@ export default function ApplicationDetailPage() {
         onSuccess: () => {
           decisionDraft.clear();
           setDecisionOptionId("");
+          const nextStage = getDecisionNextApplicationStage(
+            selectedDecisionOptionName,
+          );
+          // グループ案件の差し戻しは同じ処理の中で反映され、判断者からは申請が
+          // 見えなくなる。反映待ちをすると「申請が見つかりません」になるので離れる。
+          if (
+            isDecisionHidingApplicationFromDecider({
+              grouped: Boolean(groupId),
+              nextStage,
+            })
+          ) {
+            toast.success("差し戻しました");
+            navigate("/queue", { replace: true });
+            return;
+          }
           // ここではまだ「確定しました」と言わない。判断は記録されたが、申請の
           // ステージは Decision_OnCreated が反映するまで変わらない。
           // 反映を検知してから画面を切り替える（下の useEffect）。
           setDecisionReflection({
-            expectedStage: getDecisionNextApplicationStage(
-              selectedDecisionOptionName,
-            ),
+            expectedStage: nextStage,
             target: nextTarget,
             startedAt: Date.now(),
           });

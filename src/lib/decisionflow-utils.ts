@@ -613,6 +613,23 @@ export function getDecisionNextApplicationStage(
     : ApplicationStage.Decided;
 }
 
+/**
+ * 判断の直後に、判断者がこの申請を読めなくなるか。
+ *
+ * グループ案件の差し戻しは、プラグインが同じ処理の中で申請を下書きに戻し、
+ * グループへの共有を外す。判断者に残るのは自分の判断記録だけなので、
+ * 反映待ちをせず画面を離れる（2026-12-16 決定）。旧方式の申請は従来どおり。
+ */
+export function isDecisionHidingApplicationFromDecider({
+  grouped,
+  nextStage,
+}: {
+  grouped: boolean;
+  nextStage: ApplicationStageValue;
+}): boolean {
+  return grouped && nextStage === ApplicationStage.Draft;
+}
+
 export const RETURNED_APPLICATION_BADGE = {
   label: "差し戻し",
   className: "border-amber-300 bg-amber-50 text-amber-700",

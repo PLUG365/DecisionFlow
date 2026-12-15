@@ -474,6 +474,8 @@ namespace DecisionFlow
             Share(app, principal, grant);
             foreach (var name in new[] { Participant, Message, Resource, Decision }) {
                 foreach (var child in Related(name, App + "id", app.Id)) {
+                    // A decider's share on their own decision outlives their participation.
+                    if (!grant && name == Decision && Id(child, Decider) == principal.Id) continue;
                     Share(child, principal, grant);
                     if (name == Message)
                         foreach (var mention in Related(Mention, Message + "id", child.Id))
@@ -555,6 +557,9 @@ namespace DecisionFlow
                 ShareTree(app, user, Participants(app).Contains(user.Id));
             }
             if (table == Decision) {
+                // The decider keeps reading their own decision even after a send-back hides the
+                // application from the group, so the app can read back what it created (2026-12-16).
+                Share(row, new EntityReference("systemuser", Id(row, Decider)), true);
                 var option = Get("ds_decisionoption", Id(row, "ds_decisionoptionid"));
                 bool returned = option.GetAttributeValue<string>("ds_name") == "差し戻し";
                 var patch = new Entity(App, parentId);

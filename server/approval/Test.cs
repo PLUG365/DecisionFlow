@@ -350,11 +350,36 @@ internal static class Test
             Reject(() => Run("Create", card, second));
 
             // Sending back clears the submitted regulation and withdraws group access.
-            Decide(app, second, sendBack);
+            var sentBack = Decide(app, second, sendBack);
             var returned = Row("ds_application", app);
             Check(returned.GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Draft);
             Check(returned.GetAttributeValue<string>("ds_regulationsnapshot") == null);
             Check(!db.HasShare("ds_application", app, db.Team(group)));
+            // 2026-12-16 decision: the decider keeps reading their own decision (only that one)
+            // after a send-back, so the app can read back what it just created.
+            Check(db.HasShare("ds_decision", sentBack, second));
+            Check(!db.HasShare("ds_application", app, second));
+            Check(!db.HasShare("ds_decision", sentBack, lead));
+            // Removing that decider as a participant keeps their own decision readable.
+            var visitor = new Entity("ds_participant");
+            visitor["ds_name"] = "関係者";
+            visitor["ds_applicationid"] = Ref("ds_application", app);
+            visitor["ds_userid"] = Ref("systemuser", second);
+            var visitorId = Run("Create", visitor, author);
+            Check(db.HasShare("ds_application", app, second));
+            Run("Delete", Patch("ds_participant", visitorId), author);
+            Check(!db.HasShare("ds_application", app, second));
+            Check(db.HasShare("ds_decision", sentBack, second));
+            // Anyone else loses the decision with their participation.
+            var guest = new Entity("ds_participant");
+            guest["ds_name"] = "関係者";
+            guest["ds_applicationid"] = Ref("ds_application", app);
+            guest["ds_userid"] = Ref("systemuser", outsider);
+            var guestId = Run("Create", guest, author);
+            Check(db.HasShare("ds_decision", sentBack, outsider));
+            Run("Delete", Patch("ds_participant", guestId), author);
+            Check(!db.HasShare("ds_decision", sentBack, outsider));
+            Check(!db.HasShare("ds_application", app, outsider));
 
             // Legacy applications (no group) keep their previous behaviour.
             var legacyA = db.Seed("ds_application", "ds_name", "旧案件A");
