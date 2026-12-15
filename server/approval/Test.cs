@@ -88,30 +88,16 @@ internal static class Test
             second = Guid.NewGuid(), outsider = Guid.NewGuid(), admin = Guid.NewGuid();
         Guid group, category, approve, sendBack;
 
-        Guid Run(string message, Entity target, Guid actor)
+        // A client request at depth 1. A client may send any tag it likes.
+        Guid Run(string message, Entity target, Guid actor, string tag = null)
         {
-            var shared = new ParameterCollection();
-            Guid id = target.Id;
-            new Operation(db.Context(message, target, actor, 20, shared, id), db).Execute();
-            if (message == "Create") {
-                target["createdby"] = new EntityReference("systemuser", actor);
-                if (!target.Contains("ownerid")) target["ownerid"] = new EntityReference("systemuser", actor);
-                if (!target.Contains("statecode")) target["statecode"] = new OptionSetValue(0);
-                target["owningbusinessunit"] = new EntityReference("businessunit", FakeDb.Unit);
-                id = db.Create(target);
-            } else if (message == "Update") {
-                db.Update(target);
-            } else {
-                db.Delete(target.LogicalName, id);
-            }
-            new Operation(db.Context(message, target, actor, 40, shared, id), db).Execute();
-            return id;
+            return db.Send(message, target, actor, 1, null, tag);
         }
         static EntityReference Ref(string name, Guid id) { return new EntityReference(name, id); }
         Entity Row(string name, Guid id) { return db.Retrieve(name, id, new ColumnSet(true)); }
         static Entity Patch(string name, Guid id) { return new Entity(name, id); }
 
-        Guid NewApplication(Guid decider)
+        Entity Draft(Guid decider, string extra = null, object value = null)
         {
             var app = new Entity("ds_application");
             app["ds_name"] = "申請";
@@ -119,7 +105,12 @@ internal static class Test
             app["ds_categoryid"] = Ref("ds_category", category);
             app["ds_deciderid"] = Ref("systemuser", decider);
             app["ds_approvalgroupid"] = Ref("ds_approvalgroup", group);
-            return Run("Create", app, author);
+            if (extra != null) app[extra] = value;
+            return app;
+        }
+        Guid NewApplication(Guid decider)
+        {
+            return Run("Create", Draft(decider), author);
         }
         void Submit(Guid app)
         {
@@ -187,6 +178,72 @@ internal static class Test
             Submit(app);
             Check(Row("ds_application", app).GetAttributeValue<string>("ds_regulationsnapshot") == "規程v1");
             Check(db.HasShare("ds_application", app, db.Team(group)));
+
+            // Internal writes: a tag alone is forgeable, SYSTEM alone is not row-scoped.
+            var forgedLock = Patch("ds_approvalgroup", group);
+            forgedLock["ds_accesslock"] = "client";
+            Reject(() => Run("Update", forgedLock, admin, Operation.InternalTag("ds_approvalgroup", group)));
+            var forgedStage = Patch("ds_application", app);
+            forgedStage["ds_stage"] = new OptionSetValue(Policy.Decided);
+            Reject(() => Run("Update", forgedStage, author, Operation.InternalTag("ds_application", app)));
+            var nestedUser = Patch("ds_application", app);
+            nestedUser["ds_stage"] = new OptionSetValue(Policy.Decided);
+            Reject(() => db.Send("Update", nestedUser, author, 2, null, Operation.InternalTag("ds_application", app)));
+            var untagged = Patch("ds_application", app);
+            untagged["ds_stage"] = new OptionSetValue(Policy.Decided);
+            Reject(() => db.Send("Update", untagged, FakeDb.System, 2, null, null));
+            var otherRow = Patch("ds_application", app);
+            otherRow["ds_stage"] = new OptionSetValue(Policy.Decided);
+            Reject(() => db.Send("Update", otherRow, FakeDb.System, 2, null, Operation.InternalTag("ds_application", Guid.NewGuid())));
+            var appTag = Operation.InternalTag("ds_application", app);
+            var topLevel = Patch("ds_application", app);
+            topLevel["ds_stage"] = new OptionSetValue(Policy.Decided);
+            Reject(() => db.Send("Update", topLevel, FakeDb.System, 1, null, appTag));
+            var onBehalf = Patch("ds_application", app);
+            onBehalf["ds_stage"] = new OptionSetValue(Policy.Decided);
+            Reject(() => db.Send("Update", onBehalf, FakeDb.System, 2, null, appTag, author));
+            var otherColumn = Patch("ds_application", app);
+            otherColumn["ds_body"] = "書き換え";
+            Reject(() => db.Send("Update", otherColumn, FakeDb.System, 2, null, appTag));
+            var firstPost = Message(app, author, 100000000);
+            Reject(() => db.Send("Delete", Patch("ds_message", firstPost), FakeDb.System, 2, null,
+                Operation.InternalTag("ds_message", firstPost)));
+            Check(db.Count("ds_message") == 1);
+            Check(Row("ds_application", app).GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Submitted);
+            // PostOperation without its PreOperation (state lost between stages) fails closed.
+            var orphanPost = Patch("ds_application", app);
+            orphanPost["ds_deciderid"] = Ref("systemuser", second);
+            Reject(() => db.Hook("Update", orphanPost, author, author, 1, null, new ParameterCollection(), 40, app));
+
+            // Platform-stamped columns are ignored, client-chosen system values are not.
+            var ai = Patch("ds_application", app);
+            ai["ds_aiapplicationsummary"] = "要約";
+            Run("Update", ai, lead);
+            Check(Row("ds_application", app).GetAttributeValue<string>("ds_aiapplicationsummary") == "要約");
+            var deactivate = Patch("ds_application", app);
+            deactivate["statecode"] = new OptionSetValue(1);
+            Reject(() => Run("Update", deactivate, author));
+            Reject(() => Run("Create", Draft(lead, "ownerid", Ref("systemuser", second)), author));
+            Reject(() => Run("Create", Draft(lead, "owningbusinessunit", Ref("businessunit", Guid.NewGuid())), author));
+            Reject(() => Run("Create", Draft(lead, "statecode", new OptionSetValue(1)), author));
+            Reject(() => Run("Create", Draft(lead, "statuscode", new OptionSetValue(2)), author));
+            Reject(() => Run("Create", Draft(lead, "overriddencreatedon", DateTime.UtcNow.AddYears(-1)), author));
+
+            // Mentions: only the target marks them read; posts end up owned by the applicant.
+            var post = Message(app, lead, 100000000);
+            Check(Row("ds_message", post).GetAttributeValue<EntityReference>("ownerid").Id == author);
+            var mention = new Entity("ds_mention");
+            mention["ds_name"] = "メンション";
+            mention["ds_messageid"] = Ref("ds_message", post);
+            mention["ds_targetuserid"] = Ref("systemuser", second);
+            var mentionId = Run("Create", mention, lead);
+            var read = Patch("ds_mention", mentionId);
+            read["ds_isread"] = true;
+            Reject(() => Run("Update", read, lead));
+            read = Patch("ds_mention", mentionId);
+            read["ds_isread"] = true;
+            Run("Update", read, second);
+            Check(Row("ds_mention", mentionId).GetAttributeValue<bool>("ds_isread"));
 
             // A real contributor, so the denials below are not just the outsider case.
             var participant = new Entity("ds_participant");
@@ -294,9 +351,19 @@ internal static class Test
         }
     }
 
-    private sealed class FakeDb : IOrganizationService
+    // Models the pipeline as observed in DevTest on 2026-12-15:
+    // - PreOperation Target already carries the platform-stamped system columns;
+    // - plugin writes re-enter the registered steps at Depth+1, with UserId and
+    //   InitiatingUserId both SYSTEM;
+    // - the parent's runtime SharedVariables are not visible to the child; only a
+    //   request "tag" reaches the child's SharedVariables (and a client can send one too).
+    private sealed class FakeDb
     {
-        internal static readonly Guid Unit = Guid.NewGuid();
+        internal static readonly Guid Unit = Guid.NewGuid(), System = Guid.NewGuid();
+        static readonly HashSet<string> Registered = new HashSet<string> {
+            "ds_approvalgroup", "ds_approvalmember", "ds_application", "ds_message", "ds_mention",
+            "ds_participant", "ds_applicationresource", "ds_decision", "ds_decisioncard", "ds_delegationrequest",
+        };
         readonly Dictionary<string, Dictionary<Guid, Entity>> rows = new Dictionary<string, Dictionary<Guid, Entity>>();
         readonly Dictionary<string, AccessRights> shares = new Dictionary<string, AccessRights>();
 
@@ -347,18 +414,101 @@ internal static class Test
             return shares.Keys.Any(k => k.StartsWith(prefix) && k.EndsWith(":" + principal));
         }
 
-        internal FakeContext Context(string message, Entity target, Guid actor, int stage, ParameterCollection shared, Guid id)
+        // One request through the pipeline: stamping, PreOperation, the write, PostOperation.
+        internal Guid Send(string message, Entity target, Guid user, int depth, IPluginExecutionContext parent,
+                           string tag, Guid? initiating = null)
+        {
+            var shared = new ParameterCollection();
+            if (tag != null) shared["tag"] = tag;
+            Stamp(message, target, user);
+            Guid id = target.Id;
+            bool hooked = Registered.Contains(target.LogicalName);
+            if (hooked) Hook(message, target, user, initiating ?? user, depth, parent, shared, 20, id);
+            if (message == "Create") id = Create(target);
+            else if (message == "Update") Update(target);
+            else Delete(target.LogicalName, id);
+            if (hooked) Hook(message, target, user, initiating ?? user, depth, parent, shared, 40, id);
+            return id;
+        }
+
+        static void Stamp(string message, Entity target, Guid user)
+        {
+            if (message == "Delete") return;
+            var who = new EntityReference("systemuser", user);
+            target["modifiedby"] = who;
+            target["modifiedon"] = DateTime.UtcNow;
+            target["modifiedonbehalfby"] = null;
+            if (message != "Create") return;
+            target["createdby"] = who;
+            target["createdon"] = DateTime.UtcNow;
+            if (!target.Contains("ownerid")) target["ownerid"] = who;
+            target["owninguser"] = new EntityReference("systemuser", Key(target["ownerid"]));
+            if (!target.Contains("owningbusinessunit")) target["owningbusinessunit"] = new EntityReference("businessunit", Unit);
+            if (!target.Contains("statecode")) target["statecode"] = new OptionSetValue(0);
+            if (!target.Contains("statuscode")) target["statuscode"] = new OptionSetValue(1);
+        }
+
+        internal void Hook(string message, Entity target, Guid user, Guid initiating, int depth, IPluginExecutionContext parent,
+                  ParameterCollection shared, int stage, Guid id)
         {
             var context = new FakeContext {
                 MessageName = message, PrimaryEntityName = target.LogicalName, PrimaryEntityId = id,
-                InitiatingUserId = actor, UserId = actor, Stage = stage, SharedVariables = shared,
-                IsInTransaction = true, Mode = 0,
+                InitiatingUserId = initiating, UserId = user, BusinessUnitId = Unit, Stage = stage,
+                SharedVariables = shared, IsInTransaction = true, Mode = 0, Depth = depth, ParentContext = parent,
             };
             if (message == "Delete") context.InputParameters["Target"] = target.ToEntityReference();
             else context.InputParameters["Target"] = target;
-            return context;
+            new Operation(context, new SystemService(this, context)).Execute();
         }
 
+        // What a child sees of its parent: identity only, none of the runtime markers.
+        static FakeContext Visible(FakeContext context)
+        {
+            return new FakeContext {
+                MessageName = context.MessageName, PrimaryEntityName = context.PrimaryEntityName,
+                PrimaryEntityId = context.PrimaryEntityId, UserId = context.UserId,
+                InitiatingUserId = context.InitiatingUserId, Stage = context.Stage, Depth = context.Depth,
+                SharedVariables = new ParameterCollection(), ParentContext = context.ParentContext,
+            };
+        }
+
+        // The plugin's CreateOrganizationService(null): runs as SYSTEM, and its writes re-enter the pipeline.
+        sealed class SystemService : IOrganizationService
+        {
+            readonly FakeDb db;
+            readonly FakeContext caller;
+            internal SystemService(FakeDb db, FakeContext caller) { this.db = db; this.caller = caller; }
+
+            Guid Nested(string message, Entity target, string tag)
+            {
+                return db.Send(message, target, System, caller.Depth + 1, Visible(caller), tag);
+            }
+            public Guid Create(Entity entity) { return Nested("Create", entity, null); }
+            public void Update(Entity entity) { Nested("Update", entity, null); }
+            public void Delete(string entityName, Guid id) { Nested("Delete", new Entity(entityName, id), null); }
+            public Entity Retrieve(string entityName, Guid id, ColumnSet columnSet) { return db.Retrieve(entityName, id, columnSet); }
+            public EntityCollection RetrieveMultiple(QueryBase query) { return db.RetrieveMultiple(query); }
+            public OrganizationResponse Execute(OrganizationRequest request)
+            {
+                if (request is WhoAmIRequest) {
+                    var who = new WhoAmIResponse();
+                    who.Results["UserId"] = System;
+                    who.Results["BusinessUnitId"] = Unit;
+                    who.Results["OrganizationId"] = Guid.Empty;
+                    return who;
+                }
+                var update = request as Microsoft.Xrm.Sdk.Messages.UpdateRequest;
+                if (update != null) {
+                    Nested("Update", update.Target, update.Parameters.Contains("tag") ? (string)update.Parameters["tag"] : null);
+                    return new Microsoft.Xrm.Sdk.Messages.UpdateResponse();
+                }
+                return db.Execute(request);
+            }
+            public void Associate(string entityName, Guid entityId, Relationship relationship, EntityReferenceCollection relatedEntities) { throw new NotSupportedException(); }
+            public void Disassociate(string entityName, Guid entityId, Relationship relationship, EntityReferenceCollection relatedEntities) { throw new NotSupportedException(); }
+        }
+
+        // Raw storage below: used by the pipeline and by test setup that bypasses the plugin.
         public Guid Create(Entity entity)
         {
             var id = entity.Id == Guid.Empty ? Guid.NewGuid() : entity.Id;
@@ -438,8 +588,6 @@ internal static class Test
             }
             throw new NotSupportedException(request.GetType().Name);
         }
-        public void Associate(string entityName, Guid entityId, Relationship relationship, EntityReferenceCollection relatedEntities) { throw new NotSupportedException(); }
-        public void Disassociate(string entityName, Guid entityId, Relationship relationship, EntityReferenceCollection relatedEntities) { throw new NotSupportedException(); }
     }
 
     private sealed class FakeContext : IPluginExecutionContext

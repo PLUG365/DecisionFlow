@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk;
+using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Query;
 
 namespace DecisionFlow
@@ -75,7 +76,7 @@ namespace DecisionFlow
             Resource = "ds_applicationresource", Decision = "ds_decision", Category = "ds_category",
             TeamId = "ds_accessteamid", Decider = "ds_deciderid", User = "ds_userid",
             LockColumn = "ds_accesslock", Snapshot = "ds_regulationsnapshot",
-            Internal = "DecisionFlow.Internal", Saved = "DecisionFlow.Previous";
+            Internal = "DecisionFlow.Internal", Saved = "DecisionFlow.Previous", Ran = "DecisionFlow.PreRan";
         readonly IPluginExecutionContext c;
         readonly IOrganizationService db;
         readonly Entity change;
@@ -106,9 +107,35 @@ namespace DecisionFlow
             var item = e.GetAttributeValue<OptionSetValue>(key);
             return item == null ? -1 : item.Value;
         }
-        static void Only(Entity e, params string[] fields)
+        // The platform stamps these into Target before PreOperation, so their presence says
+        // nothing about the client (observed in DevTest, 2026-12-15). A client cannot set them.
+        static readonly string[] Stamped = { "createdby", "createdon", "modifiedby", "modifiedon", "modifiedonbehalfby" };
+
+        // Columns the client chose. Ownership and state stamped on Create are accepted only
+        // with the platform defaults, because a client could also have sent them.
+        string[] ClientKeys()
         {
-            Policy.Require(e.Attributes.Keys.All(k => k == e.LogicalName + "id" || fields.Contains(k)));
+            var keys = new List<string>();
+            foreach (var key in change.Attributes.Keys) {
+                if (key == table + "id" || Stamped.Contains(key)) continue;
+                if (create && (key == "ownerid" || key == "owninguser")) {
+                    var owner = change.GetAttributeValue<EntityReference>(key);
+                    Policy.Require(owner != null && owner.LogicalName == "systemuser" && owner.Id == actor);
+                } else if (create && key == "owningbusinessunit") {
+                    Policy.Require(Id(change, key) == c.BusinessUnitId);
+                } else if (create && key == "statecode") {
+                    Policy.Require(Choice(change, key) == 0);
+                } else if (create && key == "statuscode") {
+                    Policy.Require(Choice(change, key) == 1);
+                } else {
+                    keys.Add(key);
+                }
+            }
+            return keys.ToArray();
+        }
+        void Only(params string[] fields)
+        {
+            Policy.Require(ClientKeys().All(fields.Contains));
         }
         Entity Get(string name, Guid id)
         {
@@ -141,12 +168,33 @@ namespace DecisionFlow
             return result;
         }
 
-        // Nested updates use a scoped parent marker, never a blanket Depth bypass.
+        // A nested write is internal only when all hold, never a blanket Depth bypass:
+        // - its request tag names exactly this row (scope; a client can send any tag),
+        // - it runs as SYSTEM below depth 1 (origin; a client cannot be SYSTEM), and
+        // - it touches only the columns this plugin itself writes.
+        // The parent's SharedVariables are not visible to the child, so they cannot carry this.
+        static readonly string[] InternalColumns = {
+            LockColumn, TeamId, "ownerid", "ds_stage", "ds_submittedat", Snapshot
+        };
+        internal static string InternalTag(string name, Guid id)
+        {
+            return Internal + ":" + name + ":" + id.ToString("N");
+        }
+        bool IsInternal()
+        {
+            object tag;
+            if (c.MessageName != "Update" || c.Depth <= 1 ||
+                !c.SharedVariables.TryGetValue("tag", out tag) || !(tag is string) ||
+                (string)tag != InternalTag(table, change.Id) || c.UserId != c.InitiatingUserId ||
+                !ClientKeys().All(InternalColumns.Contains)) return false;
+            // db is CreateOrganizationService(null), i.e. SYSTEM.
+            return c.UserId == ((WhoAmIResponse)db.Execute(new WhoAmIRequest())).UserId;
+        }
         void SystemUpdate(Entity patch)
         {
-            c.SharedVariables[Internal] = patch.LogicalName + patch.Id.ToString("N");
-            try { db.Update(patch); }
-            finally { c.SharedVariables.Remove(Internal); }
+            var request = new UpdateRequest { Target = patch };
+            request.Parameters["tag"] = InternalTag(patch.LogicalName, patch.Id);
+            db.Execute(request);
         }
 
         Entity Lock(string name, Guid id)
@@ -192,9 +240,18 @@ namespace DecisionFlow
 
         public void Execute()
         {
-            if (c.MessageName == "Update" && c.ParentContext != null &&
-                c.ParentContext.SharedVariables.Contains(Internal) &&
-                (string)c.ParentContext.SharedVariables[Internal] == table + change.Id.ToString("N")) return;
+            // PostOperation trusts state left by PreOperation (shares to revoke, owners to move).
+            // If that ever stops reaching it, fail closed instead of silently keeping access.
+            // Post reuses Pre's internal verdict; the key is per depth so nested calls cannot mix.
+            string ran = Ran + ":" + c.Depth + ":" + c.MessageName + ":" + table;
+            if (before) {
+                bool skip = IsInternal();
+                c.SharedVariables[ran] = skip ? "internal" : "checked";
+                if (skip) return;
+            } else {
+                Policy.Require(c.SharedVariables.Contains(ran));
+                if ((string)c.SharedVariables[ran] == "internal") return;
+            }
             if (table == Group || table == Member) { Directory(); return; }
             if (table == App) { Application(); return; }
             Child();
@@ -271,7 +328,7 @@ namespace DecisionFlow
                 return;
             }
             if (create) {
-                Only(change, Policy.Fields);
+                Only(Policy.Fields);
                 if (!change.Contains("ds_stage")) change["ds_stage"] = new OptionSetValue(Policy.Draft);
                 Policy.Require(Choice(change, "ds_stage") == Policy.Draft);
                 CheckTarget(change, true, false);
@@ -292,7 +349,7 @@ namespace DecisionFlow
             }
             var next = Merge(appBefore);
             int stage = Choice(next, "ds_stage");
-            var keys = change.Attributes.Keys.Where(k => k != App + "id").ToArray();
+            var keys = ClientKeys();
             policy.Edit(stage, keys);
             if (keys.All(Policy.AI.Contains)) return;
             bool transition = Choice(appBefore, "ds_stage") != stage;
@@ -432,7 +489,7 @@ namespace DecisionFlow
                     Policy.Require((table == Resource && policy.DeleteResource(Id(row, "createdby") == actor)) ||
                                    (table == Participant && policy.Manage));
                 } else if (!create) {
-                    Only(change, "ds_isread");
+                    Only("ds_isread");
                     Policy.Require(table == Mention && Id(row, "ds_targetuserid") == actor);
                     return;
                 } else {
@@ -477,7 +534,7 @@ namespace DecisionFlow
         {
             switch (table) {
                 case Message:
-                    Only(row, "ds_name", "ds_body", "ds_kind", "ds_applicationid", "ds_parentmessageid");
+                    Only("ds_name", "ds_body", "ds_kind", "ds_applicationid", "ds_parentmessageid");
                     Policy.Require(!String.IsNullOrWhiteSpace(row.GetAttributeValue<string>("ds_body")));
                     int kind = Choice(row, "ds_kind");
                     // System notices (e.g. "added as a participant") only from people who manage participants.
@@ -486,22 +543,22 @@ namespace DecisionFlow
                     if (parent != Guid.Empty) Policy.Require(Id(Get(Message, parent), App + "id") == app.Id);
                     break;
                 case Mention:
-                    Only(row, "ds_name", "ds_isread", "ds_messageid", "ds_targetuserid");
+                    Only("ds_name", "ds_isread", "ds_messageid", "ds_targetuserid");
                     Policy.Require(Id(message, "createdby") == actor &&
                         Permissions(app, group, Id(row, "ds_targetuserid")).Read);
                     break;
                 case Resource:
-                    Only(row, "ds_name", "ds_url", "ds_description", "ds_applicationid");
+                    Only("ds_name", "ds_url", "ds_description", "ds_applicationid");
                     break;
                 case Participant:
-                    Only(row, "ds_name", "ds_role", "ds_addedat", "ds_applicationid", User, "ds_addedbyid");
+                    Only("ds_name", "ds_role", "ds_addedat", "ds_applicationid", User, "ds_addedbyid");
                     Policy.Require(policy.Manage && Id(row, User) != Guid.Empty &&
                                    !Participants(app).Contains(Id(row, User)));
                     row["ds_addedbyid"] = new EntityReference("systemuser", actor);
                     row["ds_role"] = new OptionSetValue(100000003);
                     break;
                 case Decision:
-                    Only(row, "ds_name", "ds_rationale", "ds_decidedat", "ds_aisuggestionatdecision",
+                    Only("ds_name", "ds_rationale", "ds_decidedat", "ds_aisuggestionatdecision",
                          "ds_decisionoptionid", "ds_applicationid", Decider);
                     Policy.Require(policy.Decide && Id(row, Decider) == actor && Id(app, "createdby") != actor &&
                         !String.IsNullOrWhiteSpace(row.GetAttributeValue<string>("ds_rationale")) &&
