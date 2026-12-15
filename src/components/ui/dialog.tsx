@@ -13,7 +13,7 @@ export function Dialog({ open, onOpenChange, children }: Omit<State, "titleId"> 
 
 const widths: Record<string, string> = {
   "max-w-sm": "24rem", "max-w-md": "28rem", "max-w-lg": "32rem",
-  "max-w-xl": "36rem", "max-w-2xl": "42rem", "max-w-[90vw]": "90vw",
+  "max-w-xl": "36rem", "max-w-2xl": "42rem", "max-w-3xl": "48rem", "max-w-[90vw]": "90vw",
 }
 
 export function DialogContent({ children, className, showCloseButton = true, alert = false }:

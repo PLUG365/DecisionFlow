@@ -1129,48 +1129,68 @@ export default function ApplicationDetailPage() {
             </Card>
           )}
           <Card>
-            <CardHeader>
-              <CardTitle className="text-base">申請内容</CardTitle>
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-base">申請内容</CardTitle>
+                {canDecide && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() =>
+                      setSearchParams(
+                        buildApplicationDetailParams({
+                          tab: "decision",
+                          queueContext,
+                        }),
+                      )
+                    }
+                  >
+                    判断タブへ進む
+                  </Button>
+                )}
+              </div>
             </CardHeader>
-            <CardContent className="space-y-4">
-              <p className="whitespace-pre-wrap text-sm leading-6">
-                {application.ds_body}
-              </p>
-              <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-                <div>
-                  <span className="text-muted-foreground">カテゴリ</span>
-                  <p>{selectedCategory?.ds_name ?? "未設定"}</p>
+            <CardContent className="space-y-5">
+              <div className="rounded-lg bg-muted/30 p-4">
+                <p className="max-w-[40rem] whitespace-pre-wrap break-words text-sm leading-7">
+                  {application.ds_body}
+                </p>
+              </div>
+              <dl className="grid grid-cols-1 gap-4 border-t pt-4 text-sm sm:grid-cols-3">
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-muted-foreground">カテゴリ</dt>
+                  <dd className="font-medium">{selectedCategory?.ds_name ?? "未設定"}</dd>
                 </div>
-                <div>
-                  <span className="text-muted-foreground">希望期限</span>
-                  <p>
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-muted-foreground">希望期限</dt>
+                  <dd className="font-medium">
                     {application.ds_duedate
                       ? new Date(application.ds_duedate).toLocaleDateString(
                           "ja-JP",
                         )
                       : "未設定"}
-                  </p>
+                  </dd>
                 </div>
-                <div>
-                  <span className="text-muted-foreground">提出日</span>
-                  <p>
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-muted-foreground">提出日</dt>
+                  <dd className="font-medium">
                     {application.ds_submittedat
                       ? new Date(application.ds_submittedat).toLocaleDateString(
                           "ja-JP",
                         )
                       : "未提出"}
-                  </p>
+                  </dd>
                 </div>
-                <div className="sm:col-span-2">
-                  <span className="text-muted-foreground">
-                    {useSubmittedRegulation ? "提出時のレギュレーション" : "レギュレーション"}
-                  </span>
-                  <p className="whitespace-pre-wrap leading-6">
-                    {regulation?.trim() || (useSubmittedRegulation
-                      ? "提出時のレギュレーションは記録されていません。"
-                      : "このカテゴリにはレギュレーションが未設定です。")}
-                  </p>
-                </div>
+              </dl>
+              <div className="rounded-lg border bg-muted/20 p-3.5 space-y-1.5 text-sm">
+                <p className="text-xs font-medium text-muted-foreground">
+                  {useSubmittedRegulation ? "提出時のレギュレーション" : "レギュレーション"}
+                </p>
+                <p className="whitespace-pre-wrap break-words leading-6">
+                  {regulation?.trim() || (useSubmittedRegulation
+                    ? "提出時のレギュレーションは記録されていません。"
+                    : "このカテゴリにはレギュレーションが未設定です。")}
+                </p>
               </div>
             </CardContent>
           </Card>
@@ -1479,32 +1499,91 @@ export default function ApplicationDetailPage() {
                       {latestDecision ? "再判断パネル" : "判断パネル"}
                     </CardTitle>
                   </CardHeader>
-                  <CardContent className="space-y-3">
-                    <Select
-                      value={decisionOptionId}
-                      onValueChange={setDecisionOptionId}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder="判断選択肢" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {decisionOptions.map((option) => (
-                          <SelectItem
-                            key={option.ds_decisionoptionid}
-                            value={option.ds_decisionoptionid}
-                          >
-                            {option.ds_name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Textarea
-                      value={rationale}
-                      onChange={(event) =>
-                        decisionDraft.update(event.target.value)
-                      }
-                      placeholder="判断理由"
-                    />
+                  <CardContent className="space-y-4">
+                    {decisionOptions.length <= 5 ? (
+                      <fieldset className="space-y-2">
+                        <legend className="text-sm font-medium leading-none">
+                          判断
+                          <span className="ml-1 text-xs font-normal text-muted-foreground">
+                            ・必須
+                          </span>
+                        </legend>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          {decisionOptions.map((option) => {
+                            const selected =
+                              decisionOptionId === option.ds_decisionoptionid;
+                            return (
+                              <label
+                                key={option.ds_decisionoptionid}
+                                className={
+                                  selected
+                                    ? "flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-lg border-2 border-primary bg-primary/10 px-3 text-sm font-semibold text-primary transition-colors"
+                                    : "flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground hover:bg-muted/50 transition-colors"
+                                }
+                              >
+                                <input
+                                  type="radio"
+                                  name="decision-option"
+                                  value={option.ds_decisionoptionid}
+                                  checked={selected}
+                                  onChange={() =>
+                                    setDecisionOptionId(
+                                      option.ds_decisionoptionid,
+                                    )
+                                  }
+                                  className="h-4 w-4 accent-primary"
+                                />
+                                <span>{option.ds_name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </fieldset>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <Label>
+                          判断
+                          <span className="ml-1 text-xs font-normal text-muted-foreground">
+                            ・必須
+                          </span>
+                        </Label>
+                        <Select
+                          value={decisionOptionId}
+                          onValueChange={setDecisionOptionId}
+                        >
+                          <SelectTrigger className="w-full">
+                            <SelectValue placeholder="判断選択肢" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {decisionOptions.map((option) => (
+                              <SelectItem
+                                key={option.ds_decisionoptionid}
+                                value={option.ds_decisionoptionid}
+                              >
+                                {option.ds_name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                    <div className="space-y-1.5">
+                      <Label htmlFor="decision-rationale">
+                        判断理由
+                        <span className="ml-1 text-xs font-normal text-muted-foreground">
+                          ・必須
+                        </span>
+                      </Label>
+                      <Textarea
+                        id="decision-rationale"
+                        rows={5}
+                        value={rationale}
+                        onChange={(event) =>
+                          decisionDraft.update(event.target.value)
+                        }
+                        placeholder="承認の決め手、または差し戻し時に修正してほしい点を記入"
+                      />
+                    </div>
                     {decisionDraft.savedAt && (
                       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                         <span>
@@ -1563,8 +1642,8 @@ export default function ApplicationDetailPage() {
                       )
                     }
                   >
-                    <Sparkles className="mr-2 h-4 w-4" />
-                    AI判断更新 ✨
+                    <Sparkles className="mr-2 h-4 w-4" aria-hidden="true" />
+                    AI判断更新
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">

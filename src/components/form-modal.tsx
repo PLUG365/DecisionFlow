@@ -1,4 +1,5 @@
 import { type ReactNode } from "react"
+import { Download, Save } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -18,7 +19,7 @@ interface FormModalProps {
   description?: string
   children: ReactNode
   footer?: ReactNode
-  maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl" | "full"
+  maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "full"
   showExport?: boolean
   onExport?: () => void
   onCancel?: () => void
@@ -59,6 +60,7 @@ export function FormModal({
     lg: "max-w-lg",
     xl: "max-w-xl",
     "2xl": "max-w-2xl",
+    "3xl": "max-w-3xl",
     full: "max-w-[90vw]",
   }[maxWidth]
 
@@ -102,7 +104,7 @@ export function FormModal({
                     onClick={onExport}
                     className="gap-2"
                   >
-                    <span className="text-lg">📥</span>
+                    <Download className="h-4 w-4" aria-hidden="true" />
                     エクスポート
                   </Button>
                 )}
@@ -120,7 +122,7 @@ export function FormModal({
                   disabled={isSaving}
                   className="gap-2"
                 >
-                  <span className="text-lg">💾</span>
+                  <Save className="h-4 w-4" aria-hidden="true" />
                   {saveLabel}
                 </Button>
               </div>

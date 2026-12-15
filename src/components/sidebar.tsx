@@ -81,7 +81,7 @@ export function Sidebar() {
       {/* サイドバー */}
       <aside
         className={cn(
-          "fixed left-0 bg-[var(--menu-bg)] border-r border-border shadow-lg z-40 transition-all duration-300 ease-in-out flex flex-col overflow-visible",
+          "fixed left-0 bg-[var(--menu-bg)] border-r border-border shadow-lg md:shadow-none z-40 transition-all duration-300 ease-in-out flex flex-col overflow-visible",
           isCollapsed ? "w-16" : "w-64",
           // モバイルでは完全に隠す/表示
           "max-md:transition-transform",
@@ -164,7 +164,7 @@ export function Sidebar() {
                           baseClasses,
                           "cursor-pointer",
                           isActive
-                            ? "bg-primary text-primary-foreground shadow-sm"
+                            ? "bg-sidebar-accent text-sidebar-accent-foreground font-semibold"
                             : "hover:bg-[var(--accent-hover)]",
                         )
                       }

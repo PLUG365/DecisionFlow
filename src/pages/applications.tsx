@@ -2,7 +2,7 @@ import { GroupPicker } from "@/components/group-picker";
 import { groupsEnabled, eligiblePatterns, validateRoute } from "@/lib/approval-groups";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Info, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Info, Pencil, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 
 import { FormColumns, FormModal, FormSection } from "@/components/form-modal";
 import { ListTable, type TableColumn } from "@/components/list-table";
@@ -698,6 +698,7 @@ export default function ApplicationsPage() {
         }}
         title={editingApplication ? "申請を編集" : "申請を作成"}
         description="判断者が読みやすい形で、背景・判断してほしいこと・期限をまとめます。"
+        maxWidth="3xl"
         onSave={handleSave}
         saveLabel={editingApplication ? "更新" : "作成"}
         isSaving={isSaving}
@@ -714,9 +715,53 @@ export default function ApplicationsPage() {
               setFormDeciderId(defaultDecider === formAuthorId ? "" : defaultDecider);
               setIsRegulationDialogOpen(false);
             }} />}
+
+          <FormSection title={groupForm ? "申請パターン" : "カテゴリ"}>
+            <div className="space-y-2">
+              <Label>
+                {groupForm ? "申請パターン" : "カテゴリ"}
+                {shouldRequireCategoryForSubmission(categories) && (
+                  <span className="ml-1 text-xs font-normal text-muted-foreground">
+                    ・必須
+                  </span>
+                )}
+              </Label>
+              <Combobox
+                options={categoryOptions}
+                value={formCategoryId}
+                onValueChange={(value) => {
+                  setFormCategoryId(value);
+                  setIsRegulationDialogOpen(false);
+                }}
+                placeholder={groupForm ? "申請パターンを選択" : "カテゴリを選択"}
+                searchPlaceholder="カテゴリを検索"
+              />
+              {groupForm && formCategoryId && !selectedCategoryRegulationInfo && (
+                <p className="text-xs text-muted-foreground">規程未設定</p>
+              )}
+              {selectedCategoryRegulationInfo && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 justify-start gap-2 text-muted-foreground"
+                  onClick={() => setIsRegulationDialogOpen(true)}
+                >
+                  <Info className="h-4 w-4" aria-hidden="true" />
+                  レギュレーションを確認
+                </Button>
+              )}
+            </div>
+          </FormSection>
+
           <FormSection title="基本情報">
             <div className="space-y-2">
-              <Label htmlFor="application-title">タイトル *</Label>
+              <Label htmlFor="application-title">
+                タイトル
+                <span className="ml-1 text-xs font-normal text-muted-foreground">
+                  ・必須
+                </span>
+              </Label>
               <Input
                 id="application-title"
                 value={formName}
@@ -726,7 +771,12 @@ export default function ApplicationsPage() {
             </div>
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label htmlFor="application-body">申請本文 *</Label>
+                <Label htmlFor="application-body">
+                  申請本文
+                  <span className="ml-1 text-xs font-normal text-muted-foreground">
+                    ・必須
+                  </span>
+                </Label>
                 {canInsertTemplate(formBody, applicationTemplate) && (
                   <Button
                     type="button"
@@ -752,37 +802,8 @@ export default function ApplicationsPage() {
             </div>
           </FormSection>
 
-          <FormSection title="分類と担当">
+          <FormSection title="担当と期限">
             <FormColumns columns={2}>
-              <div className="space-y-2">
-                <Label>
-                  {groupForm ? "申請パターン" : "カテゴリ"}
-                  {shouldRequireCategoryForSubmission(categories) ? " *" : ""}
-                </Label>
-                <Combobox
-                  options={categoryOptions}
-                  value={formCategoryId}
-                  onValueChange={(value) => {
-                    setFormCategoryId(value);
-                    setIsRegulationDialogOpen(false);
-                  }}
-                  placeholder={groupForm ? "申請パターンを選択" : "カテゴリを選択"}
-                  searchPlaceholder="カテゴリを検索"
-                />
-                {groupForm && formCategoryId && !selectedCategoryRegulationInfo && <p className="text-sm">規程未設定</p>}
-                {selectedCategoryRegulationInfo && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-9 w-full justify-start gap-2 text-muted-foreground"
-                    onClick={() => setIsRegulationDialogOpen(true)}
-                  >
-                    <Info className="h-4 w-4" />
-                    レギュレーションを確認
-                  </Button>
-                )}
-              </div>
               <div className="space-y-2">
                 <Label>判断者</Label>
                 <Combobox
@@ -793,8 +814,6 @@ export default function ApplicationsPage() {
                   searchPlaceholder="ユーザーを検索"
                 />
               </div>
-            </FormColumns>
-            <FormColumns columns={2}>
               <div className="space-y-2">
                 <Label htmlFor="application-due-date">希望期限</Label>
                 <Input
@@ -804,37 +823,37 @@ export default function ApplicationsPage() {
                   onChange={(event) => setFormDueDate(event.target.value)}
                 />
               </div>
-              <div className="space-y-2">
-                <Label>ステージ</Label>
-                <div className="grid grid-cols-2 gap-2">
-                  {applicantStageOptions.map((stage) => (
-                    <label
-                      key={stage.value}
-                      className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md border px-3 text-sm hover:bg-muted/50"
-                    >
-                      <input
-                        type="radio"
-                        name="application-stage"
-                        value={stage.value}
-                        checked={formStage === Number(stage.value)}
-                        onChange={() =>
-                          setFormStage(
-                            Number(stage.value) as ApplicationStageValue,
-                          )
-                        }
-                        className="h-4 w-4 accent-primary"
-                      />
-                      <span>{stage.label}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
             </FormColumns>
+            <div className="space-y-2">
+              <Label>ステージ</Label>
+              <div className="grid grid-cols-2 gap-2 sm:max-w-sm">
+                {applicantStageOptions.map((stage) => (
+                  <label
+                    key={stage.value}
+                    className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm hover:bg-muted/50"
+                  >
+                    <input
+                      type="radio"
+                      name="application-stage"
+                      value={stage.value}
+                      checked={formStage === Number(stage.value)}
+                      onChange={() =>
+                        setFormStage(
+                          Number(stage.value) as ApplicationStageValue,
+                        )
+                      }
+                      className="h-4 w-4 accent-primary"
+                    />
+                    <span>{stage.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
           </FormSection>
 
           <div className="flex flex-col gap-2 rounded-md border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-sm text-muted-foreground">
-              下書き保存済みの申請をもとに、提出前のAI事前確認を実行できます ✨
+              下書き保存済みの申請をもとに、提出前のAI事前確認を実行できます。
             </p>
             <Button
               type="button"
@@ -842,7 +861,8 @@ export default function ApplicationsPage() {
               onClick={handleDraftAiPreCheck}
               disabled={isSaving}
             >
-              AI事前確認 ✨
+              <Sparkles className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              AI事前確認
             </Button>
           </div>
         </div>

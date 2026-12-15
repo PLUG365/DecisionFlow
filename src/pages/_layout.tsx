@@ -56,7 +56,7 @@ function LayoutContent({ showHeader = true }: LayoutProps) {
     <div className="min-h-dvh flex flex-col bg-background">
       {/* ヘッダー */}
       {showHeader && (
-        <header className="sticky top-0 z-30 w-full border-b border-border bg-[var(--header-bg)] backdrop-blur supports-[backdrop-filter]:bg-[var(--header-bg)]/80 shadow-sm">
+        <header className="sticky top-0 z-30 w-full border-b border-border bg-[var(--header-bg)] backdrop-blur supports-[backdrop-filter]:bg-[var(--header-bg)]/85">
           <div className="px-4 flex items-center justify-between h-16">
             {/* 左側: メニューボタンとアプリ名 */}
             <div className="flex items-center gap-3">
@@ -78,10 +78,10 @@ function LayoutContent({ showHeader = true }: LayoutProps) {
                 <Menu className="h-5 w-5" />
               </Button>
               <div>
-                <h1 className="text-lg font-bold text-primary">DecisionFlow</h1>
-                <p className="text-xs text-muted-foreground hidden sm:block">
-                  判断を前に進めるワークスペース
-                </p>
+                <div className="flex items-center gap-2.5"><span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground" aria-hidden="true"><svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><circle cx="6" cy="6" r="2.2" /><circle cx="6" cy="18" r="2.2" /><path d="M6 8.2v7.6" /><path d="M8.2 6h3.3a3.5 3.5 0 0 1 3.5 3.5v.5" /><path d="M12.5 14.5l2.5 2.5 4.5-4.5" /></svg></span><h1 className="text-lg font-bold tracking-tight text-foreground">DecisionFlow</h1></div>
+
+
+
               </div>
             </div>
 
