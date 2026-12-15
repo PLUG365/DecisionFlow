@@ -269,6 +269,32 @@ internal static class Test
             Reject(() => Run("Create", Draft(lead, "statuscode", new OptionSetValue(2)), author));
             Reject(() => Run("Create", Draft(lead, "overriddencreatedon", DateTime.UtcNow.AddYears(-1)), author));
 
+            // Writing a user-local date also stamps the time zone rule version into Target
+            // (observed in DevTest 2026-12-16); it passes only together with such a date.
+            var aiTime = Patch("ds_application", app);
+            aiTime["ds_aidecisioncomment"] = "コメント";
+            aiTime["ds_aidecisionupdatedat"] = DateTime.UtcNow;
+            Run("Update", aiTime, lead);
+            Check(Row("ds_application", app).GetAttributeValue<string>("ds_aidecisioncomment") == "コメント");
+            var zoneAi = Patch("ds_application", app);
+            zoneAi["ds_aiapplicationsummary"] = "上書き";
+            zoneAi["timezoneruleversionnumber"] = 4;
+            Reject(() => Run("Update", zoneAi, lead));
+            var dated = Run("Create", Draft(lead, "ds_duedate", DateTime.UtcNow.AddDays(7)), author);
+            Check(Row("ds_application", dated).Contains("ds_duedate"));
+            var due = Patch("ds_application", dated);
+            due["ds_duedate"] = DateTime.UtcNow.AddDays(8);
+            Run("Update", due, author);
+            var zoneOnly = Patch("ds_application", dated);
+            zoneOnly["timezoneruleversionnumber"] = 4;
+            Reject(() => Run("Update", zoneOnly, author));
+            var zoneBody = Patch("ds_application", dated);
+            zoneBody["ds_body"] = "書き換え";
+            zoneBody["timezoneruleversionnumber"] = 4;
+            Reject(() => Run("Update", zoneBody, author));
+            Reject(() => Run("Create", Draft(lead, "utcconversiontimezonecode", 235), author));
+            Run("Delete", Patch("ds_application", dated), author);
+
             // Mentions: only the target marks them read; posts end up owned by the applicant.
             var post = Message(app, lead, 100000000);
             Check(Row("ds_message", post).GetAttributeValue<EntityReference>("ownerid").Id == author);
@@ -291,6 +317,7 @@ internal static class Test
             participant["ds_name"] = "関係者";
             participant["ds_applicationid"] = Ref("ds_application", app);
             participant["ds_userid"] = Ref("systemuser", contributor);
+            participant["ds_addedat"] = DateTime.UtcNow;
             Run("Create", participant, author);
             Check(db.HasShare("ds_application", app, contributor));
 
@@ -656,6 +683,10 @@ internal static class Test
         {
             if (message == "Delete") return;
             var who = new EntityReference("systemuser", user);
+            // Observed in DevTest 2026-12-16: setting a user-local date column also adds the
+            // time zone rule version (utcconversiontimezonecode stays unset).
+            if (target.Attributes.Any(a => a.Key.StartsWith("ds_") && a.Value is DateTime))
+                target["timezoneruleversionnumber"] = 4;
             target["modifiedby"] = who;
             target["modifiedon"] = DateTime.UtcNow;
             target["modifiedonbehalfby"] = null;

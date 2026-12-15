@@ -110,14 +110,22 @@ namespace DecisionFlow
         // The platform stamps these into Target before PreOperation, so their presence says
         // nothing about the client (observed in DevTest, 2026-12-15). A client cannot set them.
         static readonly string[] Stamped = { "createdby", "createdon", "modifiedby", "modifiedon", "modifiedonbehalfby" };
+        // Setting a user-local date column also stamps the time zone rule version into Target
+        // (observed in DevTest 2026-12-16), so that key passes only together with such a date.
+        // It only affects how that record's dates are converted, never access.
+        const string Zone = "timezoneruleversionnumber";
+        static readonly string[] Dates = {
+            "ds_duedate", "ds_submittedat", "ds_aidecisionupdatedat", "ds_addedat", "ds_decidedat"
+        };
 
         // Columns the client chose. Ownership and state stamped on Create are accepted only
         // with the platform defaults, because a client could also have sent them.
         string[] ClientKeys()
         {
             var keys = new List<string>();
+            bool dated = change.Attributes.Keys.Any(Dates.Contains);
             foreach (var key in change.Attributes.Keys) {
-                if (key == table + "id" || Stamped.Contains(key)) continue;
+                if (key == table + "id" || Stamped.Contains(key) || (dated && key == Zone)) continue;
                 if (create && (key == "ownerid" || key == "owninguser")) {
                     var owner = change.GetAttributeValue<EntityReference>(key);
                     Policy.Require(owner != null && owner.LogicalName == "systemuser" && owner.Id == actor);
