@@ -9,7 +9,6 @@ import {
   type Category,
   type Decision,
   type DecisionOption,
-  type Mention,
   type Message,
   type Participant,
 } from "@/types/decisionflow";
@@ -334,7 +333,7 @@ export function useMarkMentionRead() {
 export function useCreateMention() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (mention: Omit<Mention, "ds_mentionid">) =>
+    mutationFn: (mention: Parameters<typeof DataverseService.createMention>[0]) =>
       DataverseService.createMention(mention),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.all }),
   });

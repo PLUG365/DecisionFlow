@@ -60,7 +60,9 @@ const DELEGATION_POLL_INTERVAL_MS = 1000;
 const delay = (milliseconds: number) =>
   new Promise<void>((resolve) => globalThis.setTimeout(resolve, milliseconds));
 type CreateMessage = Partial<Message> & Pick<Message, "ds_name">;
-type CreateMention = Partial<Mention> & Pick<Mention, "ds_name">;
+type CreateMention = Partial<Mention> & Pick<Mention, "ds_name"> & {
+  groupId: string | undefined;
+};
 type CreateResource = Partial<ApplicationResource> &
   Pick<ApplicationResource, "ds_name">;
 type CreateDecision = Partial<Decision> &
@@ -756,8 +758,8 @@ export const DataverseService = {
       "createMention",
     ) as Mention;
 
-    // メンションを target ユーザーに所有権移管（既読化を可能にするため）
-    if (mention._ds_targetuserid_value) {
+    // グループ案件の既読化は共有権限で行う。旧案件だけ宛先に移管する。
+    if (!mention.groupId && mention._ds_targetuserid_value) {
       try {
         await Ds_mentionsService.update(created.ds_mentionid, {
           ownerid: mention._ds_targetuserid_value,
@@ -850,7 +852,7 @@ export const DataverseService = {
   },
 
   async addParticipantWithMention(input: {
-    application: Pick<Application, "ds_applicationid" | "ds_name">;
+    application: Pick<Application, "ds_applicationid" | "ds_name" | "_ds_approvalgroupid_value">;
     userId: string;
     userName: string;
     addedByUserId: string;
@@ -876,6 +878,7 @@ export const DataverseService = {
     });
 
     await this.createMention({
+      groupId: input.application._ds_approvalgroupid_value,
       ds_name: `${input.application.ds_name} - 関係者追加メンション`,
       ds_isread: false,
       _ds_messageid_value: message.ds_messageid,

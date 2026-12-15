@@ -662,6 +662,7 @@ export default function ApplicationDetailPage() {
           const targetName = userMap.get(targetUserId) ?? "ユーザー";
           createMention.mutate(
             {
+              groupId: application._ds_approvalgroupid_value,
               ds_name: `${application.ds_name} - ${targetName} メンション`,
               ds_isread: false,
               _ds_messageid_value: message.ds_messageid,
@@ -751,6 +752,7 @@ export default function ApplicationDetailPage() {
     addParticipant.mutate(
       {
         application: {
+          _ds_approvalgroupid_value: application._ds_approvalgroupid_value,
           ds_applicationid: application.ds_applicationid,
           ds_name: application.ds_name,
         },

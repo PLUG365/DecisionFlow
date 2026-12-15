@@ -247,6 +247,7 @@ internal static class Test
             mention["ds_messageid"] = Ref("ds_message", post);
             mention["ds_targetuserid"] = Ref("systemuser", second);
             var mentionId = Run("Create", mention, lead);
+            Check(Row("ds_mention", mentionId).GetAttributeValue<EntityReference>("ownerid").Id == author);
             var read = Patch("ds_mention", mentionId);
             read["ds_isread"] = true;
             Reject(() => Run("Update", read, lead));
@@ -378,6 +379,7 @@ internal static class Test
             reply["ds_applicationid"] = Ref("ds_application", doomed);
             reply["ds_parentmessageid"] = Ref("ds_message", question);
             var replyId = Run("Create", reply, contributor);
+            Check(Row("ds_message", replyId).GetAttributeValue<EntityReference>("createdby").Id == contributor);
             var notice = new Entity("ds_mention");
             notice["ds_name"] = "メンション";
             notice["ds_messageid"] = Ref("ds_message", replyId);

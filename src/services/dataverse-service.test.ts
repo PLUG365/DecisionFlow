@@ -14,6 +14,8 @@ const getDecisionOptions = vi.fn();
 const createDecisionOption = vi.fn();
 const getMessages = vi.fn();
 const getMentions = vi.fn();
+const createMentionRecord = vi.fn();
+const updateMentionRecord = vi.fn();
 const getParticipants = vi.fn();
 const getDecisions = vi.fn();
 const getResources = vi.fn();
@@ -84,18 +86,22 @@ vi.mock("@/generated/services/Ds_decisionoptionsService", () => ({
 vi.mock("@/generated/services/Ds_mentionsService", () => ({
   Ds_mentionsService: {
     getAll: getMentions,
+    create: createMentionRecord,
+    update: updateMentionRecord,
   },
 }));
 
 vi.mock("@/generated/services/Ds_messagesService", () => ({
   Ds_messagesService: {
     getAll: getMessages,
+    create: vi.fn().mockResolvedValue({ success: true, data: { ds_messageid: "post" } }),
   },
 }));
 
 vi.mock("@/generated/services/Ds_participantsService", () => ({
   Ds_participantsService: {
     getAll: getParticipants,
+    create: vi.fn().mockResolvedValue({ success: true, data: { ds_participantid: "member" } }),
   },
 }));
 
@@ -117,6 +123,35 @@ vi.mock("@/services/application-generate-ai-decision-service", () => ({
     Run: runAiDecision,
   },
 }));
+
+describe("mention ownership", () => {
+  beforeEach(() => {
+    createMentionRecord.mockReset().mockResolvedValue({ success: true, data: { ds_mentionid: "mention" } });
+    updateMentionRecord.mockReset().mockResolvedValue({ success: true, data: {} });
+  });
+
+  it.each(["group", undefined])("uses the application group for both paths (%s)", async (groupId) => {
+    const { DataverseService } = await import("./dataverse-service");
+    await DataverseService.createMention({ ds_name: "note", _ds_targetuserid_value: "target", _ds_messageid_value: "post", groupId });
+    await DataverseService.addParticipantWithMention({
+      application: { ds_applicationid: "app", ds_name: "draft", _ds_approvalgroupid_value: groupId },
+      userId: "target", userName: "target", addedByUserId: "author", addedByUserName: "author",
+    });
+    expect(createMentionRecord).toHaveBeenCalledTimes(2);
+    for (const [payload] of createMentionRecord.mock.calls) expect(payload).not.toHaveProperty("groupId");
+    expect(updateMentionRecord).toHaveBeenCalledTimes(groupId ? 0 : 2);
+    if (!groupId) expect(updateMentionRecord).toHaveBeenCalledWith("mention", { ownerid: "target", owneridtype: "systemuser" });
+    await DataverseService.markMentionRead("mention");
+    expect(updateMentionRecord).toHaveBeenLastCalledWith("mention", { ds_isread: true });
+  });
+
+  it("does not transfer after a failed create", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    createMentionRecord.mockRejectedValueOnce(new Error("create failed"));
+    await expect(DataverseService.createMention({ ds_name: "note", _ds_targetuserid_value: "target", groupId: undefined })).rejects.toThrow("create failed");
+    expect(updateMentionRecord).not.toHaveBeenCalled();
+  });
+});
 
 describe("DataverseService category regulation payloads", () => {
   beforeEach(() => {
