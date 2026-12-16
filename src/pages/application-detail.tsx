@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -37,6 +37,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   useAddParticipantWithMention,
   useApplication,
+  useDecisionFlowData,
   useApplications,
   useCategories,
   queryKeys,
@@ -55,7 +56,7 @@ import {
   useIsApplicant,
   useIsDecider,
   useParticipants,
-  useRunAiPreCheck,
+  useGenerateAiDecision,
   useRequestApplicationDelegation,
   useResources,
   useSystemUsers,
@@ -67,13 +68,13 @@ import {
 } from "@/types/decisionflow";
 import {
   canDecideApplication,
-  canRefreshAiDecisionFromDecisionTab,
   canReassignApplication,
   DECISION_REFLECTION_POLL_MS,
   DECISION_REFLECTION_TIMEOUT_MS,
   getAiCheckWaitState,
   getDecisionNextApplicationStage,
   getDecisionReflectionWaitState,
+  isDecisionHidingApplicationFromDecider,
   isDecisionReflectedOnApplication,
   resolveDecisionReflectionPhase,
   isApplicationReturnedForRevision,
@@ -86,6 +87,7 @@ import {
   formatAiDecisionUpdatedAt,
   parseAiDecisionBasis,
 } from "@/lib/ai-decision";
+import { latestAiDecision, toAiDecisionView } from "@/lib/ai-decision-input";
 import {
   buildApplicationTimeline,
   summarizeApplicationTimeline,
@@ -120,7 +122,9 @@ import {
 } from "@/lib/decisionflow-utils";
 import { useDecisionDraft } from "@/hooks/use-decision-draft";
 import { getOperationErrorMessage } from "@/lib/operation-error";
-import { toast } from "sonner";
+import { useNotification } from "@/hooks/use-notification";
+import { getApprovalAccess, getCommentRecipients } from "@/lib/approval-access";
+import { ApplicationStage, ParticipantRole } from "@/types/decisionflow";
 
 const timelineDotClassName: Record<TimelineEventType, string> = {
   created: "bg-slate-400",
@@ -166,6 +170,7 @@ function renderDelegationChange(
 }
 
 export default function ApplicationDetailPage() {
+  const toast = useNotification();
   const { id } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -183,11 +188,18 @@ export default function ApplicationDetailPage() {
   const { data: delegationHistories } = useDelegationHistories(id);
   const { data: isDecider = false } = useIsDecider();
   const { data: isApplicant = false } = useIsApplicant();
-  /**
-   * 関連資料の作成は `ds_Applicant` / `ds_Admin` だけが持つ。判定は
-   * `canManageApplicationResources` の1箇所にあり、横断ページと同じものを使う。
-   */
-  const canManageResources = canManageApplicationResources({
+  const { systemUserId, isLoading: isIdentityLoading } = useCurrentSystemUser();
+  const { data: flowData } = useDecisionFlowData();
+  const groupId = normalizeGuid(application?._ds_approvalgroupid_value);
+  const group = groupId
+    ? flowData?.approvalGroups?.find(item => normalizeGuid(item.ds_approvalgroupid) === groupId)
+    : undefined;
+  const accessInput = useMemo(() => application && groupId ? {
+    application, participants, currentSystemUserId: systemUserId, approverIds: group?.approverIds ?? [], isAdmin,
+  } : undefined, [application, groupId, group, participants, systemUserId, isAdmin]);
+  const access = accessInput && getApprovalAccess(accessInput);
+  const canManagePeople = access?.canManageParticipants ?? true;
+  const canManageResources = access?.canAddResource ?? canManageApplicationResources({
     isAdmin,
     isApplicant,
   });
@@ -202,14 +214,13 @@ export default function ApplicationDetailPage() {
    */
   const canReadDelegationHistory = isDecider || isAdmin;
   const { data: decisionOptions = [] } = useDecisionOptions();
-  const { systemUserId } = useCurrentSystemUser();
   const createMessage = useCreateMessage();
   const createMention = useCreateMention();
   const createDecision = useCreateDecision();
   const queryClient = useQueryClient();
   const addParticipant = useAddParticipantWithMention();
   const deleteParticipant = useDeleteParticipant();
-  const runAiPreCheck = useRunAiPreCheck();
+  const generateAi = useGenerateAiDecision();
   const requestDelegation = useRequestApplicationDelegation();
   const [messageBody, setMessageBody] = useState("");
   const [mentionTargetUserId, setMentionTargetUserId] = useState("");
@@ -272,6 +283,9 @@ export default function ApplicationDetailPage() {
     [participants],
   );
   const mentionTargetUserIds = useMemo(() => {
+    if (accessInput) {
+      return new Set(getCommentRecipients(accessInput, accessInput.approverIds));
+    }
     const userIds = new Set<string>();
     const creatorId = normalizeGuid(application?._createdby_value);
     const deciderId = normalizeGuid(application?._ds_deciderid_value);
@@ -285,6 +299,7 @@ export default function ApplicationDetailPage() {
     });
     return userIds;
   }, [
+    accessInput,
     application?._createdby_value,
     application?._ds_deciderid_value,
     participants,
@@ -311,7 +326,10 @@ export default function ApplicationDetailPage() {
       value: user.systemuserid,
       label: user.fullname || user.internalemailaddress || "名前なし",
     }));
-  const delegationDeciderOptions = deciders
+  const delegationDeciderOptions = (accessInput ? users : deciders)
+    .filter(user => !accessInput || (accessInput.approverIds.some(
+      approver => normalizeGuid(approver) === normalizeGuid(user.systemuserid),
+    ) && normalizeGuid(user.systemuserid) !== normalizeGuid(application?._createdby_value)))
     .filter(
       (user) =>
         normalizeGuid(user.systemuserid) !==
@@ -418,6 +436,14 @@ export default function ApplicationDetailPage() {
    */
   useEffect(() => {
     setIsResourceFormOpen(false);
+    // Keep unsent messages, recipients, and membership changes scoped to one application.
+    setMessageBody("");
+    setMentionTargetUserId("");
+    setIsParticipantFormOpen(false);
+    setParticipantUserId("");
+    setParticipantToDelete(null);
+    setIsDelegationFormOpen(false);
+    setRequestedDeciderId("");
   }, [id]);
 
   /**
@@ -511,6 +537,7 @@ export default function ApplicationDetailPage() {
     }, DECISION_REFLECTION_POLL_MS);
     return () => window.clearTimeout(timer);
   }, [
+    toast,
     decisionReflection,
     reflectionTick,
     application?.ds_stage,
@@ -518,7 +545,32 @@ export default function ApplicationDetailPage() {
     queryClient,
   ]);
 
-  if (isApplicationLoading) {
+  /**
+   * 担当の決裁者が、AI判断のない提出済みの申請を開いたときに1回だけ自動で作る。
+   * 以前の「提出直後に1回」と回数は同じ（2026-12-16、docs/AI_DECISION_GROUP_ONLY.md）。
+   * 失敗しても再試行はしない。ボタンから実行し直せる。
+   */
+  const autoAiRunFor = useRef<string | null>(null);
+  const autoRunAi = Boolean(groupId && access?.canRunAi);
+  const generateAiMutate = generateAi.mutate;
+  useEffect(() => {
+    if (!id || !flowData || !autoRunAi || autoAiRunFor.current === id) return;
+    // 読めない（null）ときは作らない。作っても見えず、開くたびに作り直してしまうため。
+    if (!Array.isArray(flowData.aiDecisions)) return;
+    if (latestAiDecision(flowData.aiDecisions, id)) return;
+    autoAiRunFor.current = id;
+    generateAiMutate(id, {
+      onError: (error) =>
+        toast.error(
+          getOperationErrorMessage(
+            error,
+            "AI判断を自動で作れませんでした。「AI判断更新」から実行し直せます。",
+          ),
+        ),
+    });
+  }, [id, flowData, autoRunAi, generateAiMutate, toast]);
+
+  if (isApplicationLoading || (groupId && isIdentityLoading)) {
     return (
       <div className="flex min-h-[400px] items-center justify-center">
         <div className="flex flex-col items-center gap-2">
@@ -529,7 +581,7 @@ export default function ApplicationDetailPage() {
     );
   }
 
-  if (!application) {
+  if (!application || access?.canRead === false) {
     return (
       <div className="space-y-4">
         <Button variant="outline" onClick={() => navigate(-1)}>
@@ -560,32 +612,46 @@ export default function ApplicationDetailPage() {
   const selectedCategory = application._ds_categoryid_value
     ? categoryMap.get(application._ds_categoryid_value)
     : undefined;
+  const useSubmittedRegulation = Boolean(groupId) && stage !== ApplicationStage.Draft;
+  const regulation = useSubmittedRegulation
+    ? application.ds_regulationsnapshot
+    : selectedCategory?.ds_regulationtext;
   const decisionRecord = buildDecisionRecord({
     application,
     decisions,
     decisionOptions,
   });
-  const canDecide = canDecideApplication({
+  const canDecide = access?.canDecide ?? canDecideApplication({
     application,
     currentSystemUserId: systemUserId,
   });
-  const canReassign = canReassignApplication({
-    application,
-    currentSystemUserId: systemUserId,
-    isAdmin,
-  });
+  // Grouped applications follow the group policy only (applicant or assignee, after submission).
+  const canReassign = access
+    ? access.canChangeDecider && stage === ApplicationStage.Submitted
+    : canReassignApplication({
+      application,
+      currentSystemUserId: systemUserId,
+      isAdmin,
+    });
   const participantDeleteWaitState = getParticipantDeleteWaitState(
     deleteParticipant.isPending,
   );
-  const aiCheckWaitState = getAiCheckWaitState(runAiPreCheck.isPending);
+  const aiCheckWaitState = getAiCheckWaitState(generateAi.isPending);
   const decisionReflectionWaitState = getDecisionReflectionWaitState(
     createDecision.isPending || !!decisionReflection,
   );
-  const aiDecisionBasis = parseAiDecisionBasis(application.ds_aidecisionbasis);
+  // AI判断は承認グループ専用（2026-12-16、docs/AI_DECISION_GROUP_ONLY.md）。
+  // グループの申請は ds_aidecision の行だけを使い、申請自身の旧AI列は見せない。
+  // 旧方式の申請は、保存済みの結果を表示するだけで、新しく実行しない。
+  const aiRecord = latestAiDecision(flowData?.aiDecisions ?? [], id);
+  const aiView = toAiDecisionView(aiRecord, application);
+  const aiDecisionBasis = parseAiDecisionBasis(aiView?.basis);
+  const showAiCard = groupId ? Boolean(access?.canReadAi) : Boolean(aiView);
+  const canRunAi = Boolean(groupId && access?.canRunAi);
 
   const handleGenerateAiDecision = () => {
-    if (!id) return;
-    runAiPreCheck.mutate(id, {
+    if (!id || !canRunAi || generateAi.isPending) return;
+    generateAi.mutate(id, {
       onSuccess: () => toast.success("AI判断を更新しました"),
       onError: (error) =>
         toast.error(
@@ -595,7 +661,11 @@ export default function ApplicationDetailPage() {
   };
 
   const handleCreateMessage = () => {
-    if (!messageBody.trim() || !id) return;
+    if (!messageBody.trim() || !id || access?.canPost === false) return;
+    if (access && mentionTargetUserId && !mentionTargetOptions.some(option => option.value === mentionTargetUserId)) {
+      toast.error("通知先を選び直してください。");
+      return;
+    }
     const mentionValidation = mentionTargetUserId
       ? validateMentionInput({ targetUserId: mentionTargetUserId })
       : { valid: true, fieldErrors: {} };
@@ -623,6 +693,7 @@ export default function ApplicationDetailPage() {
           const targetName = userMap.get(targetUserId) ?? "ユーザー";
           createMention.mutate(
             {
+              groupId: application._ds_approvalgroupid_value,
               ds_name: `${application.ds_name} - ${targetName} メンション`,
               ds_isread: false,
               _ds_messageid_value: message.ds_messageid,
@@ -664,8 +735,10 @@ export default function ApplicationDetailPage() {
         ds_rationale: rationale.trim(),
         // 判断時点の AI 推奨を控える。application 側は再生成で上書きされるため、
         // ここで残さないと「AI 推奨と実判断が一致したか」を後から測れない。
-        ds_aisuggestionatdecision:
-          application.ds_aidecisionoptiontext?.trim() || undefined,
+        // グループの申請では控えない（判断は申請者も読むため。2026-12-16）。
+        ds_aisuggestionatdecision: groupId
+          ? undefined
+          : application.ds_aidecisionoptiontext?.trim() || undefined,
         _ds_applicationid_value: id,
         _ds_deciderid_value: application._ds_deciderid_value,
         _ds_decisionoptionid_value: decisionOptionId,
@@ -677,13 +750,26 @@ export default function ApplicationDetailPage() {
         onSuccess: () => {
           decisionDraft.clear();
           setDecisionOptionId("");
+          const nextStage = getDecisionNextApplicationStage(
+            selectedDecisionOptionName,
+          );
+          // グループ案件の差し戻しは同じ処理の中で反映され、判断者からは申請が
+          // 見えなくなる。反映待ちをすると「申請が見つかりません」になるので離れる。
+          if (
+            isDecisionHidingApplicationFromDecider({
+              grouped: Boolean(groupId),
+              nextStage,
+            })
+          ) {
+            toast.success("差し戻しました");
+            navigate("/queue", { replace: true });
+            return;
+          }
           // ここではまだ「確定しました」と言わない。判断は記録されたが、申請の
           // ステージは Decision_OnCreated が反映するまで変わらない。
           // 反映を検知してから画面を切り替える（下の useEffect）。
           setDecisionReflection({
-            expectedStage: getDecisionNextApplicationStage(
-              selectedDecisionOptionName,
-            ),
+            expectedStage: nextStage,
             target: nextTarget,
             startedAt: Date.now(),
           });
@@ -701,6 +787,7 @@ export default function ApplicationDetailPage() {
   };
 
   const handleAddParticipant = () => {
+    if (!canManagePeople) return;
     if (!id || !systemUserId) return;
     if (!participantUserId.trim()) {
       toast.error("ユーザーを選択してください");
@@ -711,6 +798,7 @@ export default function ApplicationDetailPage() {
     addParticipant.mutate(
       {
         application: {
+          _ds_approvalgroupid_value: application._ds_approvalgroupid_value,
           ds_applicationid: application.ds_applicationid,
           ds_name: application.ds_name,
         },
@@ -734,7 +822,9 @@ export default function ApplicationDetailPage() {
   };
 
   const handleDeleteParticipant = () => {
-    if (!participantToDelete) return;
+    if (!participantToDelete || !canManagePeople) return;
+    if (access && (participantToDelete.ds_role !== ParticipantRole.Contributor ||
+        normalizeGuid(participantToDelete._ds_applicationid_value) !== normalizeGuid(id))) return;
     if (
       !participantToDelete._ds_applicationid_value ||
       !participantToDelete._ds_userid_value
@@ -763,6 +853,10 @@ export default function ApplicationDetailPage() {
 
   const handleRequestDelegation = () => {
     if (!id || !requestedDeciderId || !canReassign) return;
+    if (access && !delegationDeciderOptions.some(option => option.value === requestedDeciderId)) {
+      toast.error("判断者を選び直してください。");
+      return;
+    }
     requestDelegation.mutate(
       {
         applicationId: id,
@@ -877,6 +971,7 @@ export default function ApplicationDetailPage() {
             {deciderName && (
               <Badge variant="outline">判断者: {deciderName}</Badge>
             )}
+            {group && <Badge variant="outline">申請先: {group.ds_name}</Badge>}
           </div>
         </div>
         <div className="flex shrink-0 gap-2 print:hidden">
@@ -1066,47 +1161,68 @@ export default function ApplicationDetailPage() {
             </Card>
           )}
           <Card>
-            <CardHeader>
-              <CardTitle className="text-base">申請内容</CardTitle>
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-base">申請内容</CardTitle>
+                {canDecide && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() =>
+                      setSearchParams(
+                        buildApplicationDetailParams({
+                          tab: "decision",
+                          queueContext,
+                        }),
+                      )
+                    }
+                  >
+                    判断タブへ進む
+                  </Button>
+                )}
+              </div>
             </CardHeader>
-            <CardContent className="space-y-4">
-              <p className="whitespace-pre-wrap text-sm leading-6">
-                {application.ds_body}
-              </p>
-              <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-                <div>
-                  <span className="text-muted-foreground">カテゴリ</span>
-                  <p>{selectedCategory?.ds_name ?? "未設定"}</p>
+            <CardContent className="space-y-5">
+              <div className="rounded-lg bg-muted/30 p-4">
+                <p className="max-w-[40rem] whitespace-pre-wrap break-words text-sm leading-7">
+                  {application.ds_body}
+                </p>
+              </div>
+              <dl className="grid grid-cols-1 gap-4 border-t pt-4 text-sm sm:grid-cols-3">
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-muted-foreground">カテゴリ</dt>
+                  <dd className="font-medium">{selectedCategory?.ds_name ?? "未設定"}</dd>
                 </div>
-                <div>
-                  <span className="text-muted-foreground">希望期限</span>
-                  <p>
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-muted-foreground">希望期限</dt>
+                  <dd className="font-medium">
                     {application.ds_duedate
                       ? new Date(application.ds_duedate).toLocaleDateString(
                           "ja-JP",
                         )
                       : "未設定"}
-                  </p>
+                  </dd>
                 </div>
-                <div>
-                  <span className="text-muted-foreground">提出日</span>
-                  <p>
+                <div className="space-y-1">
+                  <dt className="text-xs font-medium text-muted-foreground">提出日</dt>
+                  <dd className="font-medium">
                     {application.ds_submittedat
                       ? new Date(application.ds_submittedat).toLocaleDateString(
                           "ja-JP",
                         )
                       : "未提出"}
-                  </p>
+                  </dd>
                 </div>
-                <div className="sm:col-span-2">
-                  <span className="text-muted-foreground">
-                    レギュレーション
-                  </span>
-                  <p className="whitespace-pre-wrap leading-6">
-                    {selectedCategory?.ds_regulationtext?.trim() ||
-                      "このカテゴリにはレギュレーションが未設定です。"}
-                  </p>
-                </div>
+              </dl>
+              <div className="rounded-lg border bg-muted/20 p-3.5 space-y-1.5 text-sm">
+                <p className="text-xs font-medium text-muted-foreground">
+                  {useSubmittedRegulation ? "提出時のレギュレーション" : "レギュレーション"}
+                </p>
+                <p className="whitespace-pre-wrap break-words leading-6">
+                  {regulation?.trim() || (useSubmittedRegulation
+                    ? "提出時のレギュレーションは記録されていません。"
+                    : "このカテゴリにはレギュレーションが未設定です。")}
+                </p>
               </div>
             </CardContent>
           </Card>
@@ -1249,8 +1365,8 @@ export default function ApplicationDetailPage() {
                     <Label>メンション先（任意）</Label>
                     {mentionTargetOptions.length === 0 ? (
                       <div className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                        この申請にはまだ自分以外の関係者がいません。
-                        <Button
+                        {access ? "通知できる相手がいません。" : "この申請にはまだ自分以外の関係者がいません。"}
+                        {canManagePeople && <Button
                           type="button"
                           variant="link"
                           className="h-auto p-0 pl-1 text-xs"
@@ -1264,7 +1380,7 @@ export default function ApplicationDetailPage() {
                           }
                         >
                           関係者タブで追加する
-                        </Button>
+                        </Button>}
                       </div>
                     ) : (
                       <Combobox
@@ -1335,7 +1451,7 @@ export default function ApplicationDetailPage() {
         </TabsContent>
 
         <TabsContent value="people" className="space-y-3">
-          <div className="flex justify-end">
+          {canManagePeople && <div className="flex justify-end">
             <Button
               variant="outline"
               size="sm"
@@ -1344,7 +1460,7 @@ export default function ApplicationDetailPage() {
               <UserPlus className="mr-2 h-4 w-4" />
               関係者を追加
             </Button>
-          </div>
+          </div>}
           {participants.map((participant) => (
             <Card key={participant.ds_participantid}>
               <CardContent className="flex items-center justify-between p-4">
@@ -1360,7 +1476,7 @@ export default function ApplicationDetailPage() {
                       : ""}
                   </p>
                 </div>
-                <Button
+                {canManagePeople && (!access || participant.ds_role === ParticipantRole.Contributor) && <Button
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8"
@@ -1369,7 +1485,7 @@ export default function ApplicationDetailPage() {
                   aria-label="関係者を削除"
                 >
                   <Trash2 className="h-4 w-4 text-destructive" />
-                </Button>
+                </Button>}
               </CardContent>
             </Card>
           ))}
@@ -1415,32 +1531,91 @@ export default function ApplicationDetailPage() {
                       {latestDecision ? "再判断パネル" : "判断パネル"}
                     </CardTitle>
                   </CardHeader>
-                  <CardContent className="space-y-3">
-                    <Select
-                      value={decisionOptionId}
-                      onValueChange={setDecisionOptionId}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder="判断選択肢" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {decisionOptions.map((option) => (
-                          <SelectItem
-                            key={option.ds_decisionoptionid}
-                            value={option.ds_decisionoptionid}
-                          >
-                            {option.ds_name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Textarea
-                      value={rationale}
-                      onChange={(event) =>
-                        decisionDraft.update(event.target.value)
-                      }
-                      placeholder="判断理由"
-                    />
+                  <CardContent className="space-y-4">
+                    {decisionOptions.length <= 5 ? (
+                      <fieldset className="space-y-2">
+                        <legend className="text-sm font-medium leading-none">
+                          判断
+                          <span className="ml-1 text-xs font-normal text-muted-foreground">
+                            ・必須
+                          </span>
+                        </legend>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          {decisionOptions.map((option) => {
+                            const selected =
+                              decisionOptionId === option.ds_decisionoptionid;
+                            return (
+                              <label
+                                key={option.ds_decisionoptionid}
+                                className={
+                                  selected
+                                    ? "flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-lg border-2 border-primary bg-primary/10 px-3 text-sm font-semibold text-primary transition-colors"
+                                    : "flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-foreground hover:bg-muted/50 transition-colors"
+                                }
+                              >
+                                <input
+                                  type="radio"
+                                  name="decision-option"
+                                  value={option.ds_decisionoptionid}
+                                  checked={selected}
+                                  onChange={() =>
+                                    setDecisionOptionId(
+                                      option.ds_decisionoptionid,
+                                    )
+                                  }
+                                  className="h-4 w-4 accent-primary"
+                                />
+                                <span>{option.ds_name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </fieldset>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <Label>
+                          判断
+                          <span className="ml-1 text-xs font-normal text-muted-foreground">
+                            ・必須
+                          </span>
+                        </Label>
+                        <Select
+                          value={decisionOptionId}
+                          onValueChange={setDecisionOptionId}
+                        >
+                          <SelectTrigger className="w-full">
+                            <SelectValue placeholder="判断選択肢" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {decisionOptions.map((option) => (
+                              <SelectItem
+                                key={option.ds_decisionoptionid}
+                                value={option.ds_decisionoptionid}
+                              >
+                                {option.ds_name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+                    <div className="space-y-1.5">
+                      <Label htmlFor="decision-rationale">
+                        判断理由
+                        <span className="ml-1 text-xs font-normal text-muted-foreground">
+                          ・必須
+                        </span>
+                      </Label>
+                      <Textarea
+                        id="decision-rationale"
+                        rows={5}
+                        value={rationale}
+                        onChange={(event) =>
+                          decisionDraft.update(event.target.value)
+                        }
+                        placeholder="承認の決め手、または差し戻し時に修正してほしい点を記入"
+                      />
+                    </div>
                     {decisionDraft.savedAt && (
                       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                         <span>
@@ -1484,30 +1659,29 @@ export default function ApplicationDetailPage() {
               )}
             </div>
 
-            <Card className="min-w-0">
+            {showAiCard && <Card className="min-w-0">
               <CardHeader className="space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <CardTitle className="text-base">AI判断</CardTitle>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={handleGenerateAiDecision}
-                    disabled={
-                      !canRefreshAiDecisionFromDecisionTab(
-                        stage,
-                        runAiPreCheck.isPending,
-                      )
-                    }
-                  >
-                    <Sparkles className="mr-2 h-4 w-4" />
-                    AI判断更新 ✨
-                  </Button>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  更新日時:{" "}
-                  {formatAiDecisionUpdatedAt(
-                    application.ds_aidecisionupdatedat,
+                  {canRunAi && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleGenerateAiDecision}
+                      disabled={generateAi.isPending}
+                    >
+                      <Sparkles className="mr-2 h-4 w-4" aria-hidden="true" />
+                      AI判断更新
+                    </Button>
                   )}
+                </div>
+                {groupId && (
+                  <p className="text-xs text-muted-foreground">
+                    承認グループと管理者だけが見られます。申請者には表示されません。
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  更新日時: {formatAiDecisionUpdatedAt(aiView?.updatedAt)}
                 </p>
                 {aiDecisionBasis.regulationContext && (
                   <p className="text-xs text-muted-foreground">
@@ -1524,22 +1698,22 @@ export default function ApplicationDetailPage() {
                 <div className="space-y-1">
                   <p className="font-medium">申請概要</p>
                   <p className="whitespace-pre-wrap text-muted-foreground">
-                    {application.ds_aiapplicationsummary ||
+                    {aiView?.applicationSummary ||
                       "まだ生成されていません。"}
                   </p>
                 </div>
                 <div className="space-y-1">
                   <p className="font-medium">会話概要</p>
                   <p className="whitespace-pre-wrap text-muted-foreground">
-                    {application.ds_aiconversationsummary ||
+                    {aiView?.conversationSummary ||
                       "まだ生成されていません。"}
                   </p>
                 </div>
                 <div className="space-y-1">
                   <p className="font-medium">推奨判断</p>
-                  {application.ds_aidecisionoptiontext ? (
+                  {aiView?.optionText ? (
                     <Badge variant="outline">
-                      {application.ds_aidecisionoptiontext}
+                      {aiView.optionText}
                     </Badge>
                   ) : (
                     <p className="text-muted-foreground">未生成</p>
@@ -1548,7 +1722,7 @@ export default function ApplicationDetailPage() {
                 <div className="space-y-1">
                   <p className="font-medium">コメント</p>
                   <p className="whitespace-pre-wrap text-muted-foreground">
-                    {application.ds_aidecisioncomment ||
+                    {aiView?.comment ||
                       "まだ生成されていません。"}
                   </p>
                 </div>
@@ -1591,13 +1765,13 @@ export default function ApplicationDetailPage() {
                   )}
                 </div>
               </CardContent>
-            </Card>
+            </Card>}
           </div>
         </TabsContent>
       </Tabs>
 
       <FormModal
-        open={isDelegationFormOpen}
+        open={(!access || canReassign) && isDelegationFormOpen}
         onOpenChange={(open) => {
           setIsDelegationFormOpen(open);
           if (!open) setRequestedDeciderId("");
@@ -1624,13 +1798,13 @@ export default function ApplicationDetailPage() {
 
       {/* 申請は選択済みで固定する。横断ページと同じモーダルを使い回している。 */}
       <ResourceFormModal
-        open={isResourceFormOpen}
+        open={(!access || canManageResources) && isResourceFormOpen}
         onOpenChange={setIsResourceFormOpen}
         fixedApplicationId={id}
       />
 
       <FormModal
-        open={isParticipantFormOpen}
+        open={canManagePeople && isParticipantFormOpen}
         onOpenChange={(open) => {
           setIsParticipantFormOpen(open);
           if (!open) resetParticipantForm();
@@ -1656,7 +1830,7 @@ export default function ApplicationDetailPage() {
       </FormModal>
 
       <ConfirmDialog
-        open={Boolean(participantToDelete)}
+        open={canManagePeople && Boolean(participantToDelete)}
         onOpenChange={(open) => {
           if (!open) setParticipantToDelete(null);
         }}

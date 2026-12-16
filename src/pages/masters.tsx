@@ -1,3 +1,9 @@
+import { GroupAdmin } from "@/components/group-admin";
+import {
+  CategoryAdmin,
+  type CategoryDraft,
+  type CategoryItem,
+} from "@/components/category-admin";
 import {
   InlineEditTable,
   type EditableColumn,
@@ -6,41 +12,47 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useCategories,
   useCreateCategory,
+  useDecisionFlowData,
   useDecisionOptions,
   useDeleteCategory,
   useIsAdmin,
-  useIsDecider,
   useUpdateCategory,
 } from "@/hooks/use-decisionflow";
-import {
-  canEditMasterData,
-  validateCategoryRegulationInput,
-} from "@/lib/decisionflow-utils";
+import { validateCategoryRegulationInput } from "@/lib/decisionflow-utils";
 import { isFixedDecisionOptionName } from "@/lib/decision-options";
 import { getOperationErrorMessage } from "@/lib/operation-error";
-import { toast } from "sonner";
+import { useNotification } from "@/hooks/use-notification";
 
 type MasterRow = Record<string, unknown> & { id: string };
 
 export default function MastersPage() {
+  const toast = useNotification();
   const { data: isAdmin, isLoading: isAdminLoading } = useIsAdmin();
-  const { data: isDecider, isLoading: isDeciderLoading } = useIsDecider();
   const { data: categories = [] } = useCategories();
   const { data: decisionOptions = [] } = useDecisionOptions();
+  const { data: flowData } = useDecisionFlowData();
   const createCategory = useCreateCategory();
   const updateCategory = useUpdateCategory();
   const deleteCategory = useDeleteCategory();
 
-  if (isAdminLoading || isDeciderLoading) return <div />;
-  const canEditMasters = canEditMasterData({ isAdmin, isDecider });
+  if (isAdminLoading) return <div />;
+  // マスタ（承認グループ・申請パターン・規程）を編集できるのは管理者だけ。
+  const canEditMasters = !!isAdmin;
 
-  const categoryRows: MasterRow[] = categories.map((item) => ({
+  const groupName = (id: unknown) => {
+    if (!id) return "全グループ共通";
+    const group = flowData?.approvalGroups?.find((g) => g.ds_approvalgroupid === id);
+    if (!group) return "登録済みのグループ";
+    return group.active ? group.ds_name : `${group.ds_name}（受付停止中）`;
+  };
+  const categoryItems: CategoryItem[] = categories.map((item) => ({
     id: item.ds_categoryid,
-    name: item.ds_name,
-    description: item.ds_description,
-    template: item.ds_template,
-    regulationText: item.ds_regulationtext,
-    sortOrder: item.ds_sortorder,
+    name: item.ds_name ?? "",
+    description: item.ds_description ?? "",
+    template: item.ds_template ?? "",
+    regulationText: item.ds_regulationtext ?? "",
+    sortOrder: item.ds_sortorder ?? 0,
+    groupLabel: groupName(item._ds_approvalgroupid_value),
   }));
   const decisionRows: MasterRow[] = decisionOptions.map((item) => ({
     id: item.ds_decisionoptionid,
@@ -49,36 +61,6 @@ export default function MastersPage() {
     sortOrder: item.ds_sortorder,
   }));
 
-  const categoryColumns: EditableColumn<MasterRow>[] = [
-    { key: "name", label: "名前", editable: canEditMasters, type: "text" },
-    {
-      key: "description",
-      label: "説明",
-      editable: canEditMasters,
-      type: "textarea",
-    },
-    {
-      key: "template",
-      label: "推奨フォーマット",
-      editable: canEditMasters,
-      type: "textarea",
-    },
-    {
-      key: "regulationText",
-      label: "レギュレーション",
-      editable: canEditMasters,
-      type: "textarea",
-      render: (value) =>
-        String(value ?? "").trim() ||
-        "このカテゴリにはレギュレーションが未設定です。",
-    },
-    {
-      key: "sortOrder",
-      label: "並び順",
-      editable: canEditMasters,
-      type: "number",
-    },
-  ];
   const optionColumns: EditableColumn<MasterRow>[] = [
     {
       key: "name",
@@ -103,7 +85,7 @@ export default function MastersPage() {
     return name;
   };
 
-  const handleSaveCategory = (id: string | number, row: Partial<MasterRow>) => {
+  const handleSaveCategory = (id: string, row: CategoryDraft) => {
     const name = requireName(row.name);
     if (!name) return;
     const regulationValidation = validateCategoryRegulationInput(
@@ -115,7 +97,7 @@ export default function MastersPage() {
     }
     updateCategory.mutate(
       {
-        id: String(id),
+        id,
         ds_name: name,
         ds_description: String(row.description ?? "") || undefined,
         ds_template: String(row.template ?? "") || undefined,
@@ -132,7 +114,7 @@ export default function MastersPage() {
     );
   };
 
-  const handleAddCategory = (row: Omit<MasterRow, "id">) => {
+  const handleAddCategory = (row: CategoryDraft) => {
     const name = requireName(row.name);
     if (!name) return;
     const regulationValidation = validateCategoryRegulationInput(
@@ -160,8 +142,8 @@ export default function MastersPage() {
     );
   };
 
-  const handleDeleteCategory = (id: string | number) => {
-    deleteCategory.mutate(String(id), {
+  const handleDeleteCategory = (id: string) => {
+    deleteCategory.mutate(id, {
       onSuccess: () => toast.success("カテゴリを削除しました"),
       onError: (error) =>
         toast.error(
@@ -180,39 +162,47 @@ export default function MastersPage() {
         <p className="text-sm text-muted-foreground">
           {canEditMasters
             ? "カテゴリを保守します。判断選択肢はフローとチャットで利用する固定値として参照のみ表示します。"
-            : "カテゴリとレギュレーションを参照できます。編集は判断者または管理者ロールで有効になります。"}
+            : "カテゴリと規程を参照できます。編集は管理者に依頼してください。"}
         </p>
       </div>
-      <Tabs defaultValue="categories">
-        <TabsList>
-          <TabsTrigger value="categories">カテゴリ</TabsTrigger>
-          <TabsTrigger value="decisions">判断選択肢</TabsTrigger>
-        </TabsList>
-        <TabsContent value="categories">
-          <InlineEditTable
-            data={categoryRows}
-            columns={categoryColumns}
-            title="カテゴリ"
-            description={
-              canEditMasters
-                ? "カテゴリ別レギュレーションは申請者の提出前確認と判断者向けAI判断に利用します。"
-                : "現在のロールでは参照専用です。"
-            }
-            onSave={canEditMasters ? handleSaveCategory : undefined}
-            onAdd={canEditMasters ? handleAddCategory : undefined}
-            onDelete={canEditMasters ? handleDeleteCategory : undefined}
-            addButtonLabel="カテゴリを追加"
-          />
-        </TabsContent>
-        <TabsContent value="decisions">
-          <InlineEditTable
-            data={decisionRows}
-            columns={optionColumns}
-            title="判断選択肢"
-            description="承認 / 却下 / 差し戻しは固定のシステムマスタです。名称や件数を変更すると、Power Automate フローや Copilot Studio の判断確定処理と整合しなくなります。"
-          />
-        </TabsContent>
-      </Tabs>
+      <div
+        className={
+          isAdmin
+            ? "grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] gap-6 items-start"
+            : "space-y-6"
+        }
+      >
+        {isAdmin && <GroupAdmin />}
+        <Tabs defaultValue="categories" className="min-w-0">
+          <TabsList>
+            <TabsTrigger value="categories">カテゴリ</TabsTrigger>
+            <TabsTrigger value="decisions">判断選択肢</TabsTrigger>
+          </TabsList>
+          <TabsContent value="categories">
+            <CategoryAdmin
+              items={categoryItems}
+              title="カテゴリ"
+              description={
+                canEditMasters
+                  ? "カテゴリ別レギュレーションは申請者の提出前確認と判断者向けAI判断に利用します。"
+                  : "現在のロールでは参照専用です。"
+              }
+              canEdit={canEditMasters}
+              onSave={canEditMasters ? handleSaveCategory : undefined}
+              onAdd={canEditMasters ? handleAddCategory : undefined}
+              onDelete={canEditMasters ? handleDeleteCategory : undefined}
+            />
+          </TabsContent>
+          <TabsContent value="decisions">
+            <InlineEditTable
+              data={decisionRows}
+              columns={optionColumns}
+              title="判断選択肢"
+              description="承認 / 却下 / 差し戻しは固定のシステムマスタです。名称や件数を変更すると、Power Automate フローや Copilot Studio の判断確定処理と整合しなくなります。"
+            />
+          </TabsContent>
+        </Tabs>
+      </div>
     </div>
   );
 }

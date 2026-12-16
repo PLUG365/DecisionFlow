@@ -32,6 +32,16 @@ function build(
 }
 
 describe("buildApplicationTimeline", () => {
+  it("leaves out the old AI columns of approval-group applications", () => {
+    const at = "2026-05-03T00:00:00Z";
+    const legacy = build({ application: { ds_applicationid: "app-1", ds_aidecisionupdatedat: at } });
+    expect(legacy.map((event) => event.type)).toContain("ai-decision");
+    const grouped = build({
+      application: { ds_applicationid: "app-1", ds_aidecisionupdatedat: at, _ds_approvalgroupid_value: "group-1" },
+    });
+    expect(grouped.map((event) => event.type)).not.toContain("ai-decision");
+  });
+
   it("orders every source in one chronological sequence", () => {
     const events = build({
       application: {

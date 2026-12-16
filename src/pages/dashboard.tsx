@@ -248,7 +248,14 @@ export default function DashboardPage() {
             <ResponsiveContainer width="100%" height={240}>
               <BarChart data={categoryChartData}>
                 <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="name" interval={0} tick={{ fontSize: 11 }} />
+                <XAxis
+                  dataKey="name"
+                  interval={0}
+                  tick={{ fontSize: 11 }}
+                  tickFormatter={(value: string) =>
+                    value.length > 7 ? `${value.slice(0, 7)}…` : value
+                  }
+                />
                 <YAxis allowDecimals={false} />
                 <Tooltip
                   contentStyle={chartTooltipContentStyle}
@@ -274,7 +281,14 @@ export default function DashboardPage() {
             <ResponsiveContainer width="100%" height={240}>
               <BarChart data={deciderChartData}>
                 <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="name" interval={0} tick={{ fontSize: 11 }} />
+                <XAxis
+                  dataKey="name"
+                  interval={0}
+                  tick={{ fontSize: 11 }}
+                  tickFormatter={(value: string) =>
+                    value.length > 7 ? `${value.slice(0, 7)}…` : value
+                  }
+                />
                 <YAxis allowDecimals={false} />
                 <Tooltip
                   contentStyle={chartTooltipContentStyle}

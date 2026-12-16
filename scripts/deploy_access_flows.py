@@ -159,9 +159,49 @@ def build_grant_flow_clientdata(
                 {grant_payload_action: ["Succeeded"]},
             )
         }
+        if os.getenv("DECISIONFLOW_APPROVAL_GROUPS") == "1":
+            actions = _legacy_only(actions, prefix)
         return _clientdata(_workflow_definition(actions=actions, triggers=triggers), connection_reference_logical_name)
     finally:
         PREFIX = previous_prefix
+
+
+def _legacy_only(actions: dict, prefix: str) -> dict:
+    """Grouped applications are shared synchronously by the approval plugin.
+
+    This asynchronous grant would otherwise restore access for a participant that was
+    removed in the meantime, so it only runs for applications without a group.
+    """
+    get_application = {
+        "type": "OpenApiConnection",
+        "runAfter": {},
+        "inputs": {
+            "host": {
+                "apiId": DATAVERSE_CONNECTOR_ID,
+                "connectionName": DATAVERSE_CONNECTOR,
+                "operationId": "GetItem",
+            },
+            "parameters": {
+                "entityName": f"{prefix}_applications",
+                "recordId": f"@triggerOutputs()?['body/_{prefix}_applicationid_value']",
+                "$select": f"{prefix}_applicationid,_{prefix}_approvalgroupid_value",
+            },
+            "authentication": "@parameters('$authentication')",
+        },
+    }
+    return {
+        "Get_application": get_application,
+        "If_legacy_application": {
+            "type": "If",
+            "runAfter": {"Get_application": ["Succeeded"]},
+            "expression": {"equals": [
+                f"@empty(outputs('Get_application')?['body/_{prefix}_approvalgroupid_value'])", True,
+            ]},
+            "actions": actions,
+            "else": {"actions": {}},
+        },
+    }
+
 
 
 def _powerapp_text_input(title: str, description: str) -> dict:

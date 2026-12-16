@@ -60,15 +60,6 @@ export type OperationWaitState = {
   description: string;
 };
 
-export type AiResultDialogMode = "draft" | "submit";
-
-export type AiResultDialogConfig = {
-  title: string;
-  primaryLabel: string;
-  showFinalSubmit: boolean;
-  showKeepDraft: boolean;
-};
-
 export type ParticipantInput = {
   userId?: string | null;
   role?: number | null;
@@ -80,13 +71,6 @@ export type MentionInput = {
 
 export function shouldShowMasterManagementNavigation(): boolean {
   return true;
-}
-
-export function canEditMasterData(input: {
-  isAdmin?: boolean | null;
-  isDecider?: boolean | null;
-}): boolean {
-  return Boolean(input.isAdmin || input.isDecider);
 }
 
 /**
@@ -359,34 +343,6 @@ export function getAiCheckWaitState(isPending: boolean): OperationWaitState {
   };
 }
 
-export function canRefreshAiDecisionFromDecisionTab(
-  stage: number | null | undefined,
-  isPending: boolean,
-): boolean {
-  return (
-    !isPending && normalizeApplicationStage(stage) !== ApplicationStage.Decided
-  );
-}
-
-export function getAiResultDialogConfig(
-  mode: AiResultDialogMode,
-): AiResultDialogConfig {
-  if (mode === "submit") {
-    return {
-      title: "AI判断結果を確認しましたか？ 🔎",
-      primaryLabel: "本提出",
-      showFinalSubmit: true,
-      showKeepDraft: true,
-    };
-  }
-  return {
-    title: "AI事前確認が完了しました ✨",
-    primaryLabel: "閉じる",
-    showFinalSubmit: false,
-    showKeepDraft: false,
-  };
-}
-
 export function getApplicationDecisionDetailPath(
   applicationId: string | null | undefined,
 ): string | null {
@@ -611,6 +567,23 @@ export function getDecisionNextApplicationStage(
   return decisionOptionName?.trim() === "差し戻し"
     ? ApplicationStage.Draft
     : ApplicationStage.Decided;
+}
+
+/**
+ * 判断の直後に、判断者がこの申請を読めなくなるか。
+ *
+ * グループ案件の差し戻しは、プラグインが同じ処理の中で申請を下書きに戻し、
+ * グループへの共有を外す。判断者に残るのは自分の判断記録だけなので、
+ * 反映待ちをせず画面を離れる（2026-12-16 決定）。旧方式の申請は従来どおり。
+ */
+export function isDecisionHidingApplicationFromDecider({
+  grouped,
+  nextStage,
+}: {
+  grouped: boolean;
+  nextStage: ApplicationStageValue;
+}): boolean {
+  return grouped && nextStage === ApplicationStage.Draft;
 }
 
 export const RETURNED_APPLICATION_BADGE = {

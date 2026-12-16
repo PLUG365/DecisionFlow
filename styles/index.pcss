@@ -1,5 +1,8 @@
+@layer theme, base, astryx-base, components, utilities;
 @import "tailwindcss";
 @import "tw-animate-css";
+
+@import "@astryxdesign/core/astryx.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -13,25 +16,25 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   --radius: 0.625rem;
-  --background: #f0f7ff;
-  --foreground: #0c2d5e;
-  --card: #ffffff;
-  --card-foreground: #0c2d5e;
-  --popover: #ffffff;
-  --popover-foreground: #0c2d5e;
-  --primary: #3b82f6;
-  --primary-foreground: #ffffff;
+  --background: #F7F8FA;
+  --foreground: #1A1A1A;
+  --card: #FFFFFF;
+  --card-foreground: #1A1A1A;
+  --popover: #FFFFFF;
+  --popover-foreground: #1A1A1A;
+  --primary: #0031D8;
+  --primary-foreground: #FFFFFF;
   --secondary: #dbeafe;
   --secondary-foreground: #1e3a8a;
-  --muted: #e0f2fe;
-  --muted-foreground: #475569;
-  --accent: #60a5fa;
-  --accent-foreground: #ffffff;
-  --accent-hover: #bfdbfe;
+  --muted: #F1F4F8;
+  --muted-foreground: #525252;
+  --accent: #EAF0FF;
+  --accent-foreground: #0031D8;
+  --accent-hover: #EAF0FF;
   --destructive: #ef4444;
-  --border: #bfdbfe;
-  --input: #bfdbfe;
-  --ring: #3b82f6;
+  --border: #D3D6DD;
+  --input: #666666;
+  --ring: #0031D8;
   --chart-1: #3b82f6;
   --chart-2: #60a5fa;
   --chart-3: #93c5fd;
@@ -47,16 +50,16 @@
   --badge-administrator-foreground: #6b21a8;
   --badge-developer: #d1fae5;
   --badge-developer-foreground: #065f46;
-  --sidebar: #f8fafc;
-  --sidebar-foreground: #0c2d5e;
-  --sidebar-primary: #3b82f6;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #dbeafe;
-  --sidebar-accent-foreground: #1e3a8a;
-  --sidebar-border: #bfdbfe;
-  --sidebar-ring: #3b82f6;
+  --sidebar: #FFFFFF;
+  --sidebar-foreground: #1A1A1A;
+  --sidebar-primary: #0031D8;
+  --sidebar-primary-foreground: #FFFFFF;
+  --sidebar-accent: #EAF0FF;
+  --sidebar-accent-foreground: #0031D8;
+  --sidebar-border: #D3D6DD;
+  --sidebar-ring: #0031D8;
   --header-bg: #ffffff;
-  --menu-bg: #f0f7ff;
+  --menu-bg: var(--sidebar);
   --date-picker-indicator-filter: none;
 }
 
@@ -112,25 +115,25 @@
 }
 
 .dark {
-  --background: #0a1929;
-  --foreground: #e3f2fd;
-  --card: #1e293b;
-  --card-foreground: #e3f2fd;
-  --popover: #1e293b;
-  --popover-foreground: #e3f2fd;
-  --primary: #60a5fa;
-  --primary-foreground: #0a1929;
+  --background: #111827;
+  --foreground: #F9FAFB;
+  --card: #1F2937;
+  --card-foreground: #F9FAFB;
+  --popover: #263346;
+  --popover-foreground: #F9FAFB;
+  --primary: #66A6FF;
+  --primary-foreground: #071A38;
   --secondary: #1e3a8a;
   --secondary-foreground: #dbeafe;
-  --muted: #1e3a8a;
-  --muted-foreground: #94a3b8;
-  --accent: #60a5fa;
-  --accent-foreground: #0a1929;
-  --accent-hover: #1e3a8a;
+  --muted: #1A2436;
+  --muted-foreground: #CBD5E1;
+  --accent: #213656;
+  --accent-foreground: #66A6FF;
+  --accent-hover: #213656;
   --destructive: #ef4444;
-  --border: #1e3a8a;
-  --input: #1e3a8a;
-  --ring: #60a5fa;
+  --border: #4B5563;
+  --input: #94A3B8;
+  --ring: #66A6FF;
   --chart-1: #60a5fa;
   --chart-2: #93c5fd;
   --chart-3: #bfdbfe;
@@ -146,16 +149,16 @@
   --badge-administrator-foreground: #f3e8ff;
   --badge-developer: #065f46;
   --badge-developer-foreground: #d1fae5;
-  --sidebar: #0f1f33;
-  --sidebar-foreground: #e3f2fd;
-  --sidebar-primary: #60a5fa;
-  --sidebar-primary-foreground: #0a1929;
-  --sidebar-accent: #1e3a8a;
-  --sidebar-accent-foreground: #dbeafe;
-  --sidebar-border: #1e3a8a;
-  --sidebar-ring: #60a5fa;
-  --header-bg: #0a1929;
-  --menu-bg: #1e293b;
+  --sidebar: #1F2937;
+  --sidebar-foreground: #F9FAFB;
+  --sidebar-primary: #66A6FF;
+  --sidebar-primary-foreground: #071A38;
+  --sidebar-accent: #213656;
+  --sidebar-accent-foreground: #66A6FF;
+  --sidebar-border: #4B5563;
+  --sidebar-ring: #66A6FF;
+  --header-bg: #1F2937;
+  --menu-bg: var(--sidebar);
   --date-picker-indicator-filter: invert(1) brightness(1.35);
 }
 
@@ -262,4 +265,12 @@
   li {
     break-inside: avoid;
   }
+}
+
+/* Keep the rendered control text legible on mobile Safari. */
+input, textarea, select, [role="combobox"], [role="combobox"] span {
+  font-size: max(16px, 1em) !important;
+}
+[role="combobox"] {
+  min-height: 48px;
 }

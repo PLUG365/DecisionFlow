@@ -158,82 +158,92 @@ export function ListTable<T extends Record<string, unknown>>({
   };
 
   return (
-    <Card className={cn("w-full", className)}>
-      {(title || description) && (
-        <CardHeader>
-          <div className="flex items-start justify-between">
-            <div>
-              {title && <CardTitle>{title}</CardTitle>}
-              {description && <CardDescription>{description}</CardDescription>}
-            </div>
+    <Card className={cn("@container w-full", className)}>
+      {(title || description || searchable || filters.length > 0) && (
+        <CardHeader className="pb-4">
+          <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-center @2xl:justify-between">
+            {(title || description) && (
+              <div className="space-y-1 min-w-0">
+                {title && (
+                  <div className="flex items-center gap-2">
+                    <CardTitle>{title}</CardTitle>
+                    <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground">
+                      {sortedData.length}
+                    </span>
+                  </div>
+                )}
+                {description && <CardDescription>{description}</CardDescription>}
+              </div>
+            )}
+            {(searchable || filters.length > 0) && (
+              <div className="flex flex-col sm:flex-row gap-2.5 @2xl:min-w-[360px] @2xl:max-w-[540px] @2xl:flex-1 @2xl:justify-end">
+                {searchable && (
+                  <div className="relative flex-1 min-w-0">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 h-4 w-4 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      placeholder={searchPlaceholder}
+                      value={searchQuery}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        setCurrentPage(1);
+                      }}
+                      className="pl-9"
+                    />
+                  </div>
+                )}
+                {filters.map((filter) => (
+                  <div key={String(filter.key)} className="w-full sm:w-[180px] shrink-0">
+                    <Combobox
+                      options={[
+                        { value: "all", label: "すべて" },
+                        ...filter.options,
+                      ]}
+                      value={filterValues[String(filter.key)] || "all"}
+                      onValueChange={(value) => {
+                        setFilterValues((prev) => ({
+                          ...prev,
+                          [String(filter.key)]: value,
+                        }));
+                        setCurrentPage(1);
+                      }}
+                      placeholder={filter.placeholder || filter.label}
+                      searchPlaceholder={filter.searchPlaceholder || "検索..."}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </CardHeader>
       )}
       <CardContent>
-        {/* 検索とフィルター */}
-        {(searchable || filters.length > 0) && (
-          <div className="flex flex-col sm:flex-row gap-4 mb-4">
-            {searchable && (
-              <div className="relative flex-1">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder={searchPlaceholder}
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setCurrentPage(1);
-                  }}
-                  className="pl-9"
-                />
-              </div>
-            )}
-            {filters.map((filter) => (
-              <div key={String(filter.key)} className="w-full sm:w-[200px]">
-                <Combobox
-                  options={[
-                    { value: "all", label: "すべて" },
-                    ...filter.options,
-                  ]}
-                  value={filterValues[String(filter.key)] || "all"}
-                  onValueChange={(value) => {
-                    setFilterValues((prev) => ({
-                      ...prev,
-                      [String(filter.key)]: value,
-                    }));
-                    setCurrentPage(1);
-                  }}
-                  placeholder={filter.placeholder || filter.label}
-                  searchPlaceholder={filter.searchPlaceholder || "検索..."}
-                />
-              </div>
-            ))}
-          </div>
-        )}
-
         {/* テーブル */}
-        <div className="rounded-md border">
+        <div className="rounded-lg border overflow-hidden">
           <Table className="min-w-[640px]">
-            <TableHeader>
-              <TableRow>
+            <TableHeader className="bg-muted/50">
+              <TableRow className="hover:bg-transparent">
                 {columns.map((column) => (
                   <TableHead
                     key={String(column.key)}
                     style={{ width: column.width }}
                     className={cn(
+                      "whitespace-nowrap text-xs font-medium text-muted-foreground",
                       column.align === "center" && "text-center",
                       column.align === "right" && "text-right",
                     )}
                   >
                     {column.sortable ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="-ml-3 h-8 data-[state=open]:bg-accent"
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 -ml-1.5 font-medium text-inherit hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-offset-2"
                         onClick={() => handleSort(column.key)}
                       >
-                        {column.label}
-                        <ArrowUpDown className="ml-2 h-4 w-4" />
-                      </Button>
+                        <span>{column.label}</span>
+                        <ArrowUpDown className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
+                      </button>
                     ) : (
                       column.label
                     )}
@@ -242,17 +252,7 @@ export function ListTable<T extends Record<string, unknown>>({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {paginatedData.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={columns.length}
-                    className="h-24 text-center text-muted-foreground"
-                  >
-                    {emptyMessage}
-                  </TableCell>
-                </TableRow>
-              ) : (
-                paginatedData.map((item, index) => (
+              {paginatedData.map((item, index) => (
                   <TableRow
                     key={index}
                     onClick={() => handleRowClick(item)}
@@ -285,10 +285,12 @@ export function ListTable<T extends Record<string, unknown>>({
                       </TableCell>
                     ))}
                   </TableRow>
-                ))
-              )}
+                ))}
             </TableBody>
           </Table>
+          {paginatedData.length === 0 && (
+            <p className="p-6 text-center text-muted-foreground" role="status">{emptyMessage}</p>
+          )}
         </div>
 
         {/* ページネーション */}

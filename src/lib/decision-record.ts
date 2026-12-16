@@ -47,6 +47,7 @@ export type BuildDecisionRecordInput = {
     | "ds_submittedat"
     | "_ds_categoryid_value"
     | "_ds_deciderid_value"
+    | "_ds_approvalgroupid_value"
   >;
   /** `ds_decidedat` の降順で渡す（`useDecisions` の並びをそのまま使える） */
   decisions: Pick<
@@ -97,9 +98,10 @@ export function buildDecisionRecord({
           rationale: trimmedOrNull(latest.ds_rationale),
           decidedAt: trimmedOrNull(latest.ds_decidedat),
           deciderUserId: normalizeGuid(latest._ds_deciderid_value),
-          aiSuggestionAtDecision: trimmedOrNull(
-            latest.ds_aisuggestionatdecision,
-          ),
+          // 承認グループの申請では出さない（申請者も読むため。2026-12-16）。
+          aiSuggestionAtDecision: application._ds_approvalgroupid_value
+            ? null
+            : trimmedOrNull(latest.ds_aisuggestionatdecision),
         }
       : null,
     isUndecided: decisions.length === 0,

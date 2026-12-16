@@ -114,6 +114,16 @@ describe("buildDecisionRecord", () => {
 
     expect(record.decision?.aiSuggestionAtDecision).toBeNull();
   });
+
+  it("hides an old AI snapshot on an approval-group application", () => {
+    // The applicant reads the decision record; AI output there is group-only (2026-12-16).
+    const record = build({
+      application: { ds_name: "x", _ds_approvalgroupid_value: "group-1" },
+      decisions: [{ ds_decidedat: "2026-08-10T20:31:55Z", ds_aisuggestionatdecision: "承認" }],
+    });
+
+    expect(record.decision?.aiSuggestionAtDecision).toBeNull();
+  });
 });
 
 describe("isDecisionRecordFinal", () => {

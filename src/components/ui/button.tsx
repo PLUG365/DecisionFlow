@@ -1,61 +1,71 @@
 /* eslint-disable react-refresh/only-export-components */
 import * as React from "react"
-import { Slot } from "@radix-ui/react-slot"
-import { cva, type VariantProps } from "class-variance-authority"
-
+import { Button as AstryxButton } from "@astryxdesign/core/Button"
 import { cn } from "@/lib/utils"
 
-const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive",
-  {
-    variants: {
-      variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/80 dark:hover:bg-primary/70",
-        destructive:
-          "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/60",
-        outline:
-          "border bg-white shadow-xs hover:bg-accent hover:text-white dark:bg-gray-900 dark:border-input dark:hover:bg-gray-800 dark:hover:text-white",
-        secondary:
-          "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-        ghost:
-          "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
-        link: "text-primary underline-offset-4 hover:underline",
-      },
-      size: {
-        default: "h-9 px-4 py-2 has-[>svg]:px-3",
-        sm: "h-8 rounded-md gap-1.5 px-3 has-[>svg]:px-2.5",
-        lg: "h-10 rounded-md px-6 has-[>svg]:px-4",
-        icon: "size-9",
-        "icon-sm": "size-8",
-        "icon-lg": "size-10",
-      },
-    },
-    defaultVariants: {
-      variant: "default",
-      size: "default",
-    },
-  }
-)
+const variants = {
+  default: "primary",
+  destructive: "destructive",
+  outline: "secondary",
+  secondary: "secondary",
+  ghost: "ghost",
+  link: "ghost",
+} as const
 
-function Button({
-  className,
-  variant,
-  size,
-  asChild = false,
-  ...props
-}: React.ComponentProps<"button"> &
-  VariantProps<typeof buttonVariants> & {
-    asChild?: boolean
-  }) {
-  const Comp = asChild ? Slot : "button"
+type Options = {
+  variant?: keyof typeof variants
+  size?: "default" | "sm" | "lg" | "icon" | "icon-sm" | "icon-lg"
+  className?: string
+}
 
-  return (
-    <Comp
-      data-slot="button"
-      className={cn(buttonVariants({ variant, size, className }))}
-      {...props}
-    />
+export function buttonVariants({ variant = "default", size, className }: Options = {}) {
+  return cn(
+    "inline-flex items-center justify-center gap-2 rounded-lg font-medium focus-visible:ring-2",
+    size === "sm" ? "min-h-8 px-3 text-sm" : "min-h-10 px-4",
+    variant === "outline" ? "border border-input hover:bg-muted" : "bg-primary text-primary-foreground",
+    className,
   )
 }
 
-export { Button, buttonVariants }
+function buttonText(children: React.ReactNode): string {
+  return React.Children.toArray(children).map(child => {
+    if (typeof child === "string" || typeof child === "number") return String(child)
+    if (React.isValidElement<{ children?: React.ReactNode }>(child)) return buttonText(child.props.children)
+    return ""
+  }).join("").trim()
+}
+
+export function Button({
+  variant = "default", size = "default", disabled, className,
+  asChild, children, ...props
+}: React.ComponentProps<"button"> & Options & { asChild?: boolean }) {
+  // The two asChild callers render external anchors. Preserve native link semantics.
+  if (asChild && React.isValidElement<React.ComponentProps<"a">>(children)) {
+    return React.cloneElement(children, {
+      className: cn(buttonVariants({ variant, size, className }), children.props.className),
+    })
+  }
+
+  const label = props["aria-label"] ?? props.title ?? buttonText(children)
+  const iconOnly = size.startsWith("icon")
+  return (
+    <AstryxButton
+      {...props}
+      data-slot="button"
+      label={label}
+      variant={variants[variant]}
+      size={size.endsWith("sm") ? "sm" : size.endsWith("lg") ? "lg" : "md"}
+      isDisabled={disabled}
+      isIconOnly={iconOnly}
+      icon={iconOnly ? <span className="inline-flex items-center justify-center">{children}</span> : undefined}
+      className={cn(
+        "shrink-0 [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        size.startsWith("icon") && "aspect-square px-0",
+        variant === "link" && "text-primary hover:underline",
+        className,
+      )}
+    >
+      {!iconOnly && <span className="inline-flex items-center justify-center gap-1.5">{children}</span>}
+    </AstryxButton>
+  )
+}

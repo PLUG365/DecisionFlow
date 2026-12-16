@@ -9,7 +9,6 @@ import {
   type Category,
   type Decision,
   type DecisionOption,
-  type Mention,
   type Message,
   type Participant,
 } from "@/types/decisionflow";
@@ -267,21 +266,11 @@ export function useGenerateAiDecision() {
   });
 }
 
-export function useSaveDraftForAiCheck() {
+export function useSaveDraft() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (
-      payload: Parameters<typeof DataverseService.saveDraftForAiCheck>[0],
-    ) => DataverseService.saveDraftForAiCheck(payload),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.all }),
-  });
-}
-
-export function useRunAiPreCheck() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (applicationId: string) =>
-      DataverseService.runAiPreCheck(applicationId),
+    mutationFn: (payload: Parameters<typeof DataverseService.saveDraft>[0]) =>
+      DataverseService.saveDraft(payload),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.all }),
   });
 }
@@ -291,15 +280,6 @@ export function useConfirmFinalSubmit() {
   return useMutation({
     mutationFn: (applicationId: string) =>
       DataverseService.confirmFinalSubmit(applicationId),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.all }),
-  });
-}
-
-export function useKeepDraftAfterAiCheck() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (applicationId: string) =>
-      DataverseService.keepDraftAfterAiCheck(applicationId),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.all }),
   });
 }
@@ -334,7 +314,7 @@ export function useMarkMentionRead() {
 export function useCreateMention() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (mention: Omit<Mention, "ds_mentionid">) =>
+    mutationFn: (mention: Parameters<typeof DataverseService.createMention>[0]) =>
       DataverseService.createMention(mention),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.all }),
   });

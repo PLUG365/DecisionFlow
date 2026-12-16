@@ -2,7 +2,7 @@ import { useEffect } from "react"
 import { getContext } from "@microsoft/power-apps/app"
 import { PowerProvider } from "./providers/power-provider"
 import { ThemeProvider } from "@/providers/theme-provider"
-import { SonnerProvider } from "@/providers/sonner-provider"
+import { ToastViewport } from "@astryxdesign/core/Toast"
 import { QueryProvider } from "./providers/query-provider"
 import { RouterProvider } from "react-router-dom"
 import { router } from "@/router"
@@ -35,11 +35,11 @@ export default function App() {
   return (
     <PowerProvider>
       <ThemeProvider>
-        <SonnerProvider>
+        <ToastViewport position="topEnd" maxVisible={3}>
           <QueryProvider>
             <RouterProvider router={router} />
           </QueryProvider>
-        </SonnerProvider>
+        </ToastViewport>
       </ThemeProvider>
     </PowerProvider>
   )

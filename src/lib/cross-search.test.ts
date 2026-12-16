@@ -37,6 +37,20 @@ const data = {
 };
 
 describe("searchDecisionFlow", () => {
+  it("does not search the old AI columns of approval-group applications", () => {
+    const applications = [
+      { ds_applicationid: "legacy", ds_name: "旧案件", ds_aidecisioncomment: "過去案件の要約" },
+      {
+        ds_applicationid: "grouped",
+        ds_name: "新案件",
+        ds_aidecisioncomment: "過去案件の要約",
+        _ds_approvalgroupid_value: "group-1",
+      },
+    ];
+    const hits = searchDecisionFlow({ ...data, applications, query: "過去案件" });
+    expect(hits.map((hit) => hit.applicationId)).toEqual(["legacy"]);
+  });
+
   it("searches applications, messages, decisions, and resources", () => {
     expect(searchDecisionFlow({ ...data, query: "顧客情報" })[0].kind).toBe(
       "application",

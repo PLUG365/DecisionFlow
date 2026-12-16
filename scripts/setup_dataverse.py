@@ -302,6 +302,11 @@ LOOKUPS = [
 ]
 
 
+if os.getenv("DECISIONFLOW_APPROVAL_GROUPS") == "1":
+    from approval_schema import extend_schema
+    extend_schema(TABLES, LOOKUPS, PREFIX)
+
+
 def ensure_publisher() -> str:
     print("\n=== Step 1: Publisher ===")
     pubs = api_get(f"publishers?$filter=customizationprefix eq '{PREFIX}'&$select=publisherid,friendlyname,uniquename")
@@ -497,7 +502,9 @@ def create_lookups() -> None:
                     "RequiredLevel": {"Value": l.get("required_level", "None")},
                 },
             }
-            if l.get("cascade_share"):
+            if l.get("cascade"):
+                body["CascadeConfiguration"] = dict(l["cascade"])
+            elif l.get("cascade_share"):
                 body["CascadeConfiguration"] = {
                     "Assign": "NoCascade",
                     "Delete": "RemoveLink",

@@ -12,11 +12,13 @@
 1. 実行者が systemuser として解決できる
 2. 本文が空でない
 3. 申請が存在する
-4. 実行者がその申請の関係者である（ds_participant / 判断者 / 作成者のいずれか）
+4. 申請が承認グループのものではない（グループの申請は拒否する。2026-12-16）
+5. 実行者がその申請の関係者である（ds_participant / 判断者 / 作成者のいずれか）
 """
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -209,7 +211,70 @@ def build_post_application_message_clientdata() -> str:
         ),
     }
 
-    return clientdata(workflow_definition(actions, triggers))
+    # Approval-group applications are refused (2026-12-16 decision); members post from the
+    # app, where the approval plugin checks the real caller against the group.
+    group = f"{_APPLICATION}?['_{PREFIX}_approvalgroupid_value']"
+    actions["List_application"]["inputs"]["parameters"]["$select"] += f",_{PREFIX}_approvalgroupid_value"
+    actions["Validate_legacy_application"] = {
+        "type": "If",
+        "runAfter": {"Validate_application_found": ["Succeeded"]},
+        "expression": {"equals": [f"@empty({group})", True]},
+        "actions": {},
+        "else": {
+            "actions": _stop(
+                "Return_forbidden_grouped_application",
+                "forbidden",
+                "承認グループの申請には、アシスタントから投稿できません。アプリの会話欄から投稿してください。",
+            )
+        },
+    }
+    actions["List_actor_participation"]["runAfter"] = {"Validate_legacy_application": ["Succeeded"]}
+
+    # Legacy applications keep the hardening the flow already had: resolve only the signed-in
+    # Dataverse user, require the topic's actor to be that user, and bind every later query
+    # to the validated application row. Actor hints alone never authorize a post.
+    actions["List_current_user"]["inputs"]["parameters"]["$filter"] = (
+        "isdisabled eq false and Microsoft.Dynamics.CRM.EqualUserId(PropertyName='systemuserid')"
+    )
+    for gate_name, lookup in (("Validate_user_found", "List_current_user"),
+                              ("Validate_application_found", "List_application")):
+        actions[gate_name]["expression"] = {
+            "equals": [f"@length(outputs('{lookup}')?['body/value'])", 1]
+        }
+    caller = "first(body('List_current_user')?['value'])"
+    equal_id = (
+        f"@if(empty(triggerBody()?['actorAadObjectId']),"
+        f"equals(toLower(coalesce({caller}?['domainname'],'')),toLower(triggerBody()?['actorUpn'])),"
+        f"equals(toLower(coalesce({caller}?['azureactivedirectoryobjectid'],'')),"
+        f"toLower(triggerBody()?['actorAadObjectId'])))"
+    )
+    actions["Validate_user_found"]["expression"] = {"and": [
+        actions["Validate_user_found"]["expression"],
+        {"equals": ["@empty(triggerBody()?['actorUpn'])", False]},
+        {"equals": [equal_id, True]},
+    ]}
+    app_id = f"{_APPLICATION}?['{PREFIX}_applicationid']"
+    actions["Validate_application_found"]["expression"] = {"and": [
+        actions["Validate_application_found"]["expression"],
+        {"equals": [
+            f"@toLower(coalesce({app_id},''))",
+            "@toLower(triggerBody()?['applicationId'])",
+        ]},
+    ]}
+    for name, field in (("List_actor_participation", "$filter"), ("Create_message", "item")):
+        params = actions[name]["inputs"]["parameters"]
+        target = params if field == "$filter" else params["item"]
+        key = field if field == "$filter" else f"{PREFIX}_applicationid@odata.bind"
+        target[key] = target[key].replace("triggerBody()?['applicationId']", app_id)
+    participant_params = actions["List_actor_participation"]["inputs"]["parameters"]
+    participant_params["$filter"] = participant_params["$filter"].replace(
+        "@concat('", "@concat('statecode eq 0 and "
+    )
+    actions["Create_message"]["inputs"]["retryPolicy"] = {"type": "none"}
+    result = json.loads(clientdata(workflow_definition(actions, triggers)))
+    for ref in result["properties"]["connectionReferences"].values():
+        ref["runtimeSource"] = "invoker"
+    return json.dumps(result, ensure_ascii=False)
 
 
 def main() -> int:

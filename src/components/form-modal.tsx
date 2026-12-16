@@ -1,4 +1,5 @@
 import { type ReactNode } from "react"
+import { Download, LoaderCircle, Save } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -18,7 +19,7 @@ interface FormModalProps {
   description?: string
   children: ReactNode
   footer?: ReactNode
-  maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl" | "full"
+  maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl" | "3xl" | "full"
   showExport?: boolean
   onExport?: () => void
   onCancel?: () => void
@@ -26,6 +27,7 @@ interface FormModalProps {
   saveLabel?: string
   cancelLabel?: string
   isSaving?: boolean
+  waitState?: { visible: boolean; title: string; description?: string }
 }
 
 export function FormModal({
@@ -43,7 +45,9 @@ export function FormModal({
   saveLabel = "保存",
   cancelLabel = "キャンセル",
   isSaving = false,
+  waitState,
 }: FormModalProps) {
+  const busy = waitState?.visible
   const handleCancel = () => {
     onCancel?.()
     onOpenChange(false)
@@ -59,14 +63,17 @@ export function FormModal({
     lg: "max-w-lg",
     xl: "max-w-xl",
     "2xl": "max-w-2xl",
+    "3xl": "max-w-3xl",
     full: "max-w-[90vw]",
   }[maxWidth]
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={next => { if (!busy) onOpenChange(next) }}>
       <DialogContent
+        showCloseButton={!busy}
         className={cn(
           "p-0 gap-0 max-h-[90vh] flex flex-col",
+          waitState && "[@media(max-height:480px)]:block [@media(max-height:480px)]:overflow-y-auto",
           maxWidthClass
         )}
       >
@@ -85,14 +92,19 @@ export function FormModal({
         </DialogHeader>
 
         {/* スクロール可能なコンテンツエリア */}
-        <ScrollArea className="flex-1 overflow-y-auto">
-          <div className="px-6 py-6">
+        {busy && <div role="status" className="flex flex-col items-center gap-3 overflow-y-auto p-6 text-center">
+          <LoaderCircle aria-hidden="true" className="size-7 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
+          <p className="font-semibold">{waitState.title}</p>
+          <p className="text-sm text-muted-foreground">{waitState.description}</p>
+        </div>}
+        <ScrollArea className={cn("min-h-0 flex-1 overflow-y-auto", busy && "hidden")}>
+          <div className={waitState ? "p-4 sm:p-6" : "px-6 py-6"}>
             {children}
           </div>
         </ScrollArea>
 
         {/* フッター */}
-        <DialogFooter className="px-6 py-4 border-t border-border bg-muted/30 flex-shrink-0">
+        <DialogFooter className={cn("px-6 py-4 border-t border-border bg-muted/30 flex-shrink-0", busy && "hidden", waitState && "px-3 sm:px-6 [&_button]:min-h-11")}>
           {footer || (
             <div className="flex items-center justify-between w-full gap-3">
               <div>
@@ -102,7 +114,7 @@ export function FormModal({
                     onClick={onExport}
                     className="gap-2"
                   >
-                    <span className="text-lg">📥</span>
+                    <Download className="h-4 w-4" aria-hidden="true" />
                     エクスポート
                   </Button>
                 )}
@@ -120,7 +132,7 @@ export function FormModal({
                   disabled={isSaving}
                   className="gap-2"
                 >
-                  <span className="text-lg">💾</span>
+                  <Save className="h-4 w-4" aria-hidden="true" />
                   {saveLabel}
                 </Button>
               </div>

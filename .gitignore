@@ -94,3 +94,6 @@ tsconfig.tsbuildinfo
 
 # 開発メモ（実測ログ・個人名やテナント情報を含むため公開しない）
 docs/UX_ROADMAP.md
+
+# Local UI preview screenshots (scripts/preview-shots.js)
+df-preview/

@@ -236,6 +236,9 @@ pac code init -env {ENVIRONMENT_ID} -s {SOLUTION_NAME}
 - `ds_participant`
 - `ds_decision`
 - `ds_applicationresource`
+- `ds_approvalgroup`
+- `ds_approvalmember`
+- `ds_aidecision`（AI判断。承認グループ専用。2026-12-16 追加）
 - `systemuser`
 
 追加コマンドの例:

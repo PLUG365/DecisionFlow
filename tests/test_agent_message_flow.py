@@ -60,11 +60,14 @@ class AgentMessageFlowTests(unittest.TestCase):
     def test_actor_is_resolved_from_directory_not_from_free_text(self):
         # 実行者は systemuser を Entra object ID か domainname で引いて解決する。
         # 会話本文から名前を推測して書き込む経路を作らない。
+        # サインイン中の本人だけを引き、トピックの実行者がその本人と一致することを確かめる。
         actor_filter = find_action(self.actions, "List_current_user")["inputs"]["parameters"]["$filter"]
-        self.assertIn("azureactivedirectoryobjectid", actor_filter)
-        self.assertIn("domainname", actor_filter)
-        self.assertIn("actorAadObjectId", actor_filter)
-        self.assertIn("actorUpn", actor_filter)
+        self.assertIn("EqualUserId", actor_filter)
+        user_gate = json.dumps(find_action(self.actions, "Validate_user_found")["expression"])
+        self.assertIn("azureactivedirectoryobjectid", user_gate)
+        self.assertIn("domainname", user_gate)
+        self.assertIn("actorAadObjectId", user_gate)
+        self.assertIn("actorUpn", user_gate)
 
     def test_every_gate_runs_before_the_write(self):
         create = find_action(self.actions, "Create_message")
@@ -76,7 +79,8 @@ class AgentMessageFlowTests(unittest.TestCase):
             "Validate_body_exists": "Validate_user_found",
             "List_application": "Validate_body_exists",
             "Validate_application_found": "List_application",
-            "List_actor_participation": "Validate_application_found",
+            "Validate_legacy_application": "Validate_application_found",
+            "List_actor_participation": "Validate_legacy_application",
             "Validate_actor_is_participant": "List_actor_participation",
         }
         for action_name, predecessor in expected_chain.items():

@@ -23,22 +23,6 @@ export default defineConfig({
     },
   },
   build: {
-    rollupOptions: {
-      output: {
-        manualChunks: (id) => {
-          if (id.includes('node_modules')) {
-            // DnD関連
-            if (id.includes('@dnd-kit')) return 'dnd-vendor'
-            // ユーティリティ（React 非依存）
-            if (id.includes('clsx') || id.includes('tailwind-merge') || id.includes('date-fns') || id.includes('class-variance-authority')) {
-              return 'utils-vendor'
-            }
-            // React + 全 React 依存ライブラリ（循環参照回避）
-            return 'vendor'
-          }
-        },
-      },
-    },
     chunkSizeWarningLimit: 1500,
   },
 })

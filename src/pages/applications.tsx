@@ -1,10 +1,11 @@
+import { GroupPicker } from "@/components/group-picker";
+import { eligiblePatterns, validateRoute } from "@/lib/approval-groups";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Info, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import { FormColumns, FormModal, FormSection } from "@/components/form-modal";
 import { ListTable, type TableColumn } from "@/components/list-table";
-import { OperationWaitOverlay } from "@/components/operation-wait-overlay";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
@@ -23,6 +24,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
   useApplications,
+  useDecisionFlowData,
   useCategories,
   useCreateApplication,
   useCurrentSystemUser,
@@ -31,9 +33,7 @@ import {
   useDecisionOptions,
   useDecisions,
   useConfirmFinalSubmit,
-  useKeepDraftAfterAiCheck,
-  useRunAiPreCheck,
-  useSaveDraftForAiCheck,
+  useSaveDraft,
   useSystemUsers,
   useUpdateApplication,
 } from "@/hooks/use-decisionflow";
@@ -44,10 +44,7 @@ import {
   buildApplicationListRow,
   filterApplicationsByScope,
   type ApplicationListScope,
-  getAiCheckWaitState,
-  getAiResultDialogConfig,
   getApplicationBodyPlaceholder,
-  getApplicationDecisionDetailPath,
   getSelectedCategoryRegulationInfo,
   buildLatestDecisionOptionNameLookup,
   normalizeApplicationStage,
@@ -67,16 +64,12 @@ import {
   type ApplicationStageValue,
 } from "@/types/decisionflow";
 import { getOperationErrorMessage } from "@/lib/operation-error";
-import { toast } from "sonner";
+import { useNotification } from "@/hooks/use-notification";
 
 type ApplicationRow = Application & Record<string, unknown>;
-type AiResultDialogState = {
-  applicationId: string;
-  description: string;
-  mode: "draft" | "submit";
-};
 
 export default function ApplicationsPage() {
+  const toast = useNotification();
   const navigate = useNavigate();
   const { data: applications = [] } = useApplications();
   const { data: categories = [] } = useCategories();
@@ -88,10 +81,8 @@ export default function ApplicationsPage() {
   const createApplication = useCreateApplication();
   const updateApplication = useUpdateApplication();
   const deleteApplication = useDeleteApplication();
-  const saveDraftForAiCheck = useSaveDraftForAiCheck();
-  const runAiPreCheck = useRunAiPreCheck();
+  const saveDraft = useSaveDraft();
   const confirmFinalSubmit = useConfirmFinalSubmit();
-  const keepDraftAfterAiCheck = useKeepDraftAfterAiCheck();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingApplication, setEditingApplication] =
     useState<Application | null>(null);
@@ -99,14 +90,18 @@ export default function ApplicationsPage() {
     useState<Application | null>(null);
   const [formName, setFormName] = useState("");
   const [formBody, setFormBody] = useState("");
+  const {data: flowData} = useDecisionFlowData();
+  const approvalGroups = flowData?.approvalGroups ?? [];
+  const [groupId, setGroupId] = useState("");
+  // 承認グループより前に作られた申請だけは、グループなしの旧フォームで編集する。
+  const groupForm = !editingApplication || !!editingApplication._ds_approvalgroupid_value;
+  const group = approvalGroups.find(g => g.ds_approvalgroupid === groupId);
   const [formCategoryId, setFormCategoryId] = useState("");
   const [formDeciderId, setFormDeciderId] = useState("");
   const [formDueDate, setFormDueDate] = useState("");
   const [formStage, setFormStage] = useState<ApplicationStageValue>(
     ApplicationStage.Draft,
   );
-  const [aiResultDialog, setAiResultDialog] =
-    useState<AiResultDialogState | null>(null);
   const [isRegulationDialogOpen, setIsRegulationDialogOpen] = useState(false);
 
   const categoryMap = useMemo(() => {
@@ -155,7 +150,11 @@ export default function ApplicationsPage() {
   );
 
   const columns: TableColumn<ApplicationRow>[] = [
-    { key: "ds_name", label: "タイトル", sortable: true },
+    { key: "ds_name", label: "タイトル", sortable: true,
+      render: (item: ApplicationRow) => {
+        const destination = approvalGroups.find(g => g.ds_approvalgroupid === item._ds_approvalgroupid_value);
+        return <>{item.ds_name}{destination && <div className="text-sm text-muted-foreground">{destination.ds_name}</div>}</>;
+      } },
     {
       key: "ds_stage",
       label: "ステージ",
@@ -289,7 +288,8 @@ export default function ApplicationsPage() {
     value: String(stage),
     label: stageMeta[stage].label,
   }));
-  const categoryOptions = categories.map((category) => ({
+  const patterns = eligiblePatterns(categories, groupForm ? groupId : "");
+  const categoryOptions = patterns.map((category) => ({
     value: category.ds_categoryid,
     label: category.ds_name,
   }));
@@ -306,10 +306,10 @@ export default function ApplicationsPage() {
     applicationBodyPlaceholder,
     applicationTemplate,
   );
-  const aiResultDialogConfig = aiResultDialog
-    ? getAiResultDialogConfig(aiResultDialog.mode)
-    : null;
-  const userOptions = deciders
+  const formAuthorId = editingApplication?._createdby_value ?? systemUserId;
+  const userOptions = (groupForm
+    ? users.filter(u => group?.approverIds.includes(u.systemuserid) && u.systemuserid !== formAuthorId)
+    : deciders)
     .filter((user) => Boolean(user.azureactivedirectoryobjectid?.trim()))
     .map((user) => ({
       value: user.systemuserid,
@@ -318,6 +318,7 @@ export default function ApplicationsPage() {
 
   const resetForm = () => {
     setEditingApplication(null);
+    setGroupId("");
     setFormName("");
     setFormBody("");
     setFormCategoryId("");
@@ -334,6 +335,7 @@ export default function ApplicationsPage() {
 
   const openEdit = (application: Application) => {
     setEditingApplication(application);
+    setGroupId(application._ds_approvalgroupid_value ?? "");
     setFormName(application.ds_name ?? "");
     setFormBody(application.ds_body ?? "");
     setFormCategoryId(application._ds_categoryid_value ?? "");
@@ -358,11 +360,16 @@ export default function ApplicationsPage() {
       stage === ApplicationStage.Submitted
         ? (editingApplication?.ds_submittedat ?? new Date().toISOString())
         : null,
+    ...(groupForm ? { _ds_approvalgroupid_value: groupId } : {}),
     _ds_categoryid_value: formCategoryId || undefined,
     _ds_deciderid_value: formDeciderId || undefined,
   });
 
   const validateForm = (stage: ApplicationStageValue) => {
+    if (groupForm) {
+      const error = validateRoute(approvalGroups, categories, groupId, formDeciderId, formCategoryId, formAuthorId);
+      if (error) { toast.error(error); return false; }
+    }
     const validation = validateApplicationInput({
       name: formName,
       body: formBody,
@@ -376,50 +383,6 @@ export default function ApplicationsPage() {
       return false;
     }
     return true;
-  };
-
-  const handleDraftAiPreCheck = () => {
-    if (!validateForm(ApplicationStage.Draft)) return;
-    saveDraftForAiCheck.mutate(
-      {
-        id: editingApplication?.ds_applicationid,
-        ...buildFormPayload(ApplicationStage.Draft),
-      },
-      {
-        onSuccess: (savedApplication) => {
-          setEditingApplication(savedApplication);
-          setFormStage(ApplicationStage.Draft);
-          runAiPreCheck.mutate(savedApplication.ds_applicationid, {
-            onSuccess: (applicationWithAi) => {
-              toast.success("AI事前確認を更新しました");
-              setAiResultDialog({
-                applicationId: savedApplication.ds_applicationid,
-                mode: "draft",
-                description:
-                  applicationWithAi.ds_aidecisioncomment ||
-                  applicationWithAi.ds_aiapplicationsummary ||
-                  "AI判断結果を確認しました。",
-              });
-              setIsFormOpen(false);
-            },
-            onError: (error) =>
-              toast.error(
-                getOperationErrorMessage(
-                  error,
-                  "AI事前確認に失敗しました。下書きのまま再試行できます。",
-                ),
-              ),
-          });
-        },
-        onError: (error) =>
-          toast.error(
-            getOperationErrorMessage(
-              error,
-              "AI事前確認用の下書き保存に失敗しました。",
-            ),
-          ),
-      },
-    );
   };
 
   const handleSave = () => {
@@ -438,28 +401,24 @@ export default function ApplicationsPage() {
     const payload = buildFormPayload(formStage);
 
     if (formStage === ApplicationStage.Submitted) {
-      saveDraftForAiCheck.mutate(
+      // 2026-12-16: no AI on submission. AI decisions are for the approval group only
+      // (docs/AI_DECISION_GROUP_ONLY.md); the assigned decider runs them after submission.
+      saveDraft.mutate(
         { id: editingApplication?.ds_applicationid, ...payload },
         {
           onSuccess: (savedApplication) => {
-            runAiPreCheck.mutate(savedApplication.ds_applicationid, {
-              onSuccess: (applicationWithAi) => {
-                setAiResultDialog({
-                  applicationId: savedApplication.ds_applicationid,
-                  mode: "submit",
-                  description:
-                    applicationWithAi.ds_aidecisioncomment ||
-                    applicationWithAi.ds_aiapplicationsummary ||
-                    "AI判断結果を確認しました。",
-                });
-                toast.success("AI判断を確認しました");
+            setEditingApplication(savedApplication);
+            confirmFinalSubmit.mutate(savedApplication.ds_applicationid, {
+              onSuccess: () => {
+                toast.success("申請を提出しました");
                 setIsFormOpen(false);
+                resetForm();
               },
               onError: (error) =>
                 toast.error(
                   getOperationErrorMessage(
                     error,
-                    "AI判断の取得に失敗しました。申請は下書きのままです。",
+                    "提出に失敗しました。申請は下書きとして保存されています。",
                   ),
                 ),
             });
@@ -544,62 +503,11 @@ export default function ApplicationsPage() {
     });
   };
 
-  const handleConfirmFinalSubmit = () => {
-    if (!aiResultDialog) return;
-    confirmFinalSubmit.mutate(aiResultDialog.applicationId, {
-      onSuccess: () => {
-        toast.success("申請を提出しました");
-        setAiResultDialog(null);
-        resetForm();
-      },
-      onError: (error) =>
-        toast.error(getOperationErrorMessage(error, "本提出に失敗しました。")),
-    });
-  };
-
-  const handleKeepDraftAfterAiCheck = () => {
-    if (!aiResultDialog) return;
-    keepDraftAfterAiCheck.mutate(aiResultDialog.applicationId, {
-      onSuccess: () => {
-        toast.success("申請を下書きのまま保持しました");
-        setAiResultDialog(null);
-        resetForm();
-      },
-      onError: (error) =>
-        toast.error(
-          getOperationErrorMessage(
-            error,
-            "下書き維持の保存に失敗しました。",
-          ),
-        ),
-    });
-  };
-
-  const handleCloseDraftAiResult = () => {
-    setAiResultDialog(null);
-    resetForm();
-  };
-
-  const handleOpenAiResultDetail = () => {
-    const detailPath = getApplicationDecisionDetailPath(
-      aiResultDialog?.applicationId,
-    );
-    if (!detailPath) return;
-    setAiResultDialog(null);
-    resetForm();
-    navigate(detailPath);
-  };
-
   const isSaving =
     createApplication.isPending ||
     updateApplication.isPending ||
-    saveDraftForAiCheck.isPending ||
-    runAiPreCheck.isPending ||
-    confirmFinalSubmit.isPending ||
-    keepDraftAfterAiCheck.isPending;
-  const aiCheckWaitState = getAiCheckWaitState(
-    saveDraftForAiCheck.isPending || runAiPreCheck.isPending,
-  );
+    saveDraft.isPending ||
+    confirmFinalSubmit.isPending;
 
   return (
     <div className="space-y-6">
@@ -673,15 +581,70 @@ export default function ApplicationsPage() {
           if (!open) resetForm();
         }}
         title={editingApplication ? "申請を編集" : "申請を作成"}
-        description="判断者が読みやすい形で、背景・判断してほしいこと・期限をまとめます。"
+        maxWidth="3xl"
         onSave={handleSave}
-        saveLabel={editingApplication ? "更新" : "作成"}
+        saveLabel={formStage === ApplicationStage.Submitted ? "提出" : "下書き保存"}
         isSaving={isSaving}
       >
-        <div className="space-y-6">
+        <div className="space-y-6 [&_.astryx-selector]:min-h-12 [&_.astryx-selector_button]:text-[16px]! [&_.astryx-selector_span]:text-[16px]!">
+          <div className={groupForm ? "grid gap-4 sm:grid-cols-2" : ""}>
+          {groupForm && <GroupPicker groups={approvalGroups} categories={categories} value={groupId}
+            onChange={id => {
+              if (groupId === id) return;
+              setGroupId(id);
+              const options = eligiblePatterns(categories,id);
+              setFormCategoryId(options.length === 1 ? options[0].ds_categoryid : "");
+              const defaultDecider = approvalGroups.find(g => g.ds_approvalgroupid === id)?._ds_deciderid_value ?? "";
+              // The group's default decider cannot judge their own application.
+              setFormDeciderId(defaultDecider === formAuthorId ? "" : defaultDecider);
+              setIsRegulationDialogOpen(false);
+            }} />}
+
+            <div className="min-w-0 space-y-2">
+              <Label>
+                {groupForm ? "申請パターン" : "カテゴリ"}
+                {shouldRequireCategoryForSubmission(categories) && (
+                  <span className="ml-1 text-xs font-normal text-muted-foreground">
+                    ・必須
+                  </span>
+                )}
+              </Label>
+              <Combobox
+                options={categoryOptions}
+                value={formCategoryId}
+                onValueChange={(value) => {
+                  setFormCategoryId(value);
+                  setIsRegulationDialogOpen(false);
+                }}
+                placeholder={groupForm ? "申請パターンを選択" : "カテゴリを選択"}
+                searchPlaceholder="カテゴリを検索"
+              />
+              {groupForm && formCategoryId && !selectedCategoryRegulationInfo && (
+                <p className="text-xs text-muted-foreground">規程未設定</p>
+              )}
+              {selectedCategoryRegulationInfo && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 justify-start gap-2 text-muted-foreground"
+                  onClick={() => setIsRegulationDialogOpen(true)}
+                >
+                  <Info className="h-4 w-4" aria-hidden="true" />
+                  レギュレーションを確認
+                </Button>
+              )}
+            </div>
+          </div>
+
           <FormSection title="基本情報">
             <div className="space-y-2">
-              <Label htmlFor="application-title">タイトル *</Label>
+              <Label htmlFor="application-title">
+                タイトル
+                <span className="ml-1 text-xs font-normal text-muted-foreground">
+                  ・必須
+                </span>
+              </Label>
               <Input
                 id="application-title"
                 value={formName}
@@ -691,7 +654,12 @@ export default function ApplicationsPage() {
             </div>
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Label htmlFor="application-body">申請本文 *</Label>
+                <Label htmlFor="application-body">
+                  申請本文
+                  <span className="ml-1 text-xs font-normal text-muted-foreground">
+                    ・必須
+                  </span>
+                </Label>
                 {canInsertTemplate(formBody, applicationTemplate) && (
                   <Button
                     type="button"
@@ -717,36 +685,8 @@ export default function ApplicationsPage() {
             </div>
           </FormSection>
 
-          <FormSection title="分類と担当">
+          <FormSection title="担当と期限">
             <FormColumns columns={2}>
-              <div className="space-y-2">
-                <Label>
-                  カテゴリ
-                  {shouldRequireCategoryForSubmission(categories) ? " *" : ""}
-                </Label>
-                <Combobox
-                  options={categoryOptions}
-                  value={formCategoryId}
-                  onValueChange={(value) => {
-                    setFormCategoryId(value);
-                    setIsRegulationDialogOpen(false);
-                  }}
-                  placeholder="カテゴリを選択"
-                  searchPlaceholder="カテゴリを検索"
-                />
-                {selectedCategoryRegulationInfo && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-9 w-full justify-start gap-2 text-muted-foreground"
-                    onClick={() => setIsRegulationDialogOpen(true)}
-                  >
-                    <Info className="h-4 w-4" />
-                    レギュレーションを確認
-                  </Button>
-                )}
-              </div>
               <div className="space-y-2">
                 <Label>判断者</Label>
                 <Combobox
@@ -757,8 +697,6 @@ export default function ApplicationsPage() {
                   searchPlaceholder="ユーザーを検索"
                 />
               </div>
-            </FormColumns>
-            <FormColumns columns={2}>
               <div className="space-y-2">
                 <Label htmlFor="application-due-date">希望期限</Label>
                 <Input
@@ -768,47 +706,34 @@ export default function ApplicationsPage() {
                   onChange={(event) => setFormDueDate(event.target.value)}
                 />
               </div>
-              <div className="space-y-2">
-                <Label>ステージ</Label>
-                <div className="grid grid-cols-2 gap-2">
-                  {applicantStageOptions.map((stage) => (
-                    <label
-                      key={stage.value}
-                      className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md border px-3 text-sm hover:bg-muted/50"
-                    >
-                      <input
-                        type="radio"
-                        name="application-stage"
-                        value={stage.value}
-                        checked={formStage === Number(stage.value)}
-                        onChange={() =>
-                          setFormStage(
-                            Number(stage.value) as ApplicationStageValue,
-                          )
-                        }
-                        className="h-4 w-4 accent-primary"
-                      />
-                      <span>{stage.label}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
             </FormColumns>
+            <div className="space-y-2">
+              <Label>保存方法</Label>
+              <div className="grid grid-cols-2 gap-2 sm:max-w-sm">
+                {applicantStageOptions.map((stage) => (
+                  <label
+                    key={stage.value}
+                    className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm hover:bg-muted/50"
+                  >
+                    <input
+                      type="radio"
+                      name="application-stage"
+                      value={stage.value}
+                      checked={formStage === Number(stage.value)}
+                      onChange={() =>
+                        setFormStage(
+                          Number(stage.value) as ApplicationStageValue,
+                        )
+                      }
+                      className="h-4 w-4 accent-primary"
+                    />
+                    <span>{Number(stage.value) === ApplicationStage.Submitted ? "提出する" : stage.label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
           </FormSection>
 
-          <div className="flex flex-col gap-2 rounded-md border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-muted-foreground">
-              下書き保存済みの申請をもとに、提出前のAI事前確認を実行できます ✨
-            </p>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleDraftAiPreCheck}
-              disabled={isSaving}
-            >
-              AI事前確認 ✨
-            </Button>
-          </div>
         </div>
       </FormModal>
 
@@ -838,60 +763,6 @@ export default function ApplicationsPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={Boolean(aiResultDialog)}
-        onOpenChange={(open) => {
-          if (!open && aiResultDialog?.mode === "draft") {
-            handleCloseDraftAiResult();
-          }
-        }}
-      >
-        <DialogContent className="max-w-xl">
-          <DialogHeader>
-            <DialogTitle>{aiResultDialogConfig?.title}</DialogTitle>
-            <DialogDescription>
-              AI判断結果を確認できます。詳細な根拠やリスクは判断タブで確認してください
-              🔎
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-[45vh] overflow-y-auto rounded-md border bg-muted/20 p-4 text-sm leading-7 whitespace-pre-wrap">
-            {aiResultDialog?.description || "AI判断結果を確認しました。"}
-          </div>
-          <DialogFooter className="gap-2 sm:justify-between">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleOpenAiResultDetail}
-            >
-              詳細はこちら 🔎
-            </Button>
-            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              {aiResultDialogConfig?.showKeepDraft && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handleKeepDraftAfterAiCheck}
-                  disabled={isSaving}
-                >
-                  下書き維持
-                </Button>
-              )}
-              <Button
-                type="button"
-                onClick={
-                  aiResultDialogConfig?.showFinalSubmit
-                    ? handleConfirmFinalSubmit
-                    : handleCloseDraftAiResult
-                }
-                disabled={isSaving}
-              >
-                {aiResultDialogConfig?.primaryLabel}
-              </Button>
-            </div>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       <ConfirmDialog
         open={Boolean(applicationToDelete)}
         onOpenChange={(open) => {
@@ -908,11 +779,6 @@ export default function ApplicationsPage() {
         onConfirm={handleDelete}
       />
 
-      <OperationWaitOverlay
-        open={aiCheckWaitState.visible}
-        title={aiCheckWaitState.title}
-        description={aiCheckWaitState.description}
-      />
     </div>
   );
 }

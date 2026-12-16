@@ -56,7 +56,7 @@ flowchart TB
         F2["②停滞リマインド<br/>毎朝9:00"]
         F3["③判断確定通知"]
         F4["④メンション通知"]
-        F5["⑤AI判断生成<br/>提出時/手動更新"]
+        F5["⑤AI判断生成<br/>判断者が開いたとき/手動更新"]
         F6["⑥資料の説明生成<br/>説明を生成ボタン"]
     end
 
@@ -85,9 +85,8 @@ flowchart TB
     T1 -.スケジュール.-> F2
     T5 -.作成トリガー.-> F3
     T3 -.作成トリガー.-> F4
-    T1 -.提出トリガー.-> F5
     T9 -.カード発行/消費.-> T5
-    UI -->|AI判断更新| F5
+    UI -->|AI判断の材料（本人の権限で読む）| F5
 
     F1 -.Teamsチャネル設定時.-> E1
     F1 --> E2
@@ -99,7 +98,8 @@ flowchart TB
     F4 --> E2
 
     F5 --> P2
-    P2 -->|AI判断結果| T1
+    P2 -->|AI判断結果| UI
+    UI -->|ds_aidecision に保存| T1
 
     UI -->|説明を生成| F6
     F6 -->|呼び出した本人の資格<br/>invoker| E3
@@ -253,6 +253,14 @@ erDiagram
 | `ds_delegationhistory`   | `ds_result`                | 処理結果         | Choice       | Succeeded / Rejected                                  |
 | `ds_delegationhistory`   | `ds_detail`                | 結果詳細         | String(1000) | フローが追記                                          |
 | `ds_delegationhistory`   | `ds_processedat`           | 処理日時         | DateAndTime  | フローが追記                                          |
+| `ds_aidecision`          | `ds_applicationsummary`    | 申請の要約       | Memo         | 承認グループの申請のAI判断（1回の実行で1行。最新を表示） |
+| `ds_aidecision`          | `ds_conversationsummary`   | 会話の要約       | Memo         |                                                       |
+| `ds_aidecision`          | `ds_decisionoptiontext`    | 推奨する選択肢   | String(200)  |                                                       |
+| `ds_aidecision`          | `ds_comment`               | コメント         | Memo         |                                                       |
+| `ds_aidecision`          | `ds_basis`                 | 根拠             | Memo         | リスク・類似案件の JSON                               |
+| `ds_aidecision`          | `ds_inputfingerprint`      | 材料の指紋       | String(100)  | 保存直前に材料が変わっていないかの照合用              |
+
+> `ds_aidecision` は承認グループのアクセスチームにだけ共有し、所有者は承認グループの所有者へ移す。申請者・関係者は読めない。申請への関連は削除だけ連鎖し、共有・割り当ては連鎖しない。申請が下書きに戻るとプラグインが削除する（`docs/AI_DECISION_GROUP_ONLY.md`）。`ds_application` の `ds_ai*` 列は旧方式（承認グループなし）の申請の保存済み結果だけに使い、グループ付きの申請への書き込みはプラグインが拒否する。
 
 > 過去設計で作成した `ds_type` / `ds_attachment` / `ds_status` / `ds_version` / `ds_replacedat` / `ds_replacedfromid` は廃止対象。既存環境では [scripts/migrate_cleanup_obsolete_metadata.py](../scripts/migrate_cleanup_obsolete_metadata.py) で削除済み。旧 AI 要約計画で作成した `ds_aisummary` / `ds_summaryupdatedat` / `ds_message.kind=AISummary` も [scripts/migrate_cleanup_old_ai_summary.py](../scripts/migrate_cleanup_old_ai_summary.py) で削除済み。
 
@@ -357,7 +365,7 @@ erDiagram
 - **申請本文パネル**: タイトル、カテゴリ、希望期限、ステージ、判断者
 - **関連資料パネル**: 関連リンクの追加、表示、確認付き削除。追加モーダルの「説明を生成」で
   URL 先の資料を読んで説明文を作り、**説明欄の末尾へ追記する**（上書きしない。`説明 *` は必須項目）
-- **AI 判断カード**: 判断タブ右側に申請概要、会話概要、推奨判断、コメント、リスク、類似案件、「AI判断更新」ボタンを表示
+- **AI 判断カード**: 判断タブ右側に申請概要、会話概要、推奨判断、コメント、リスク、類似案件を表示。承認グループの人と管理者にだけ表示し、「AI判断更新」ボタンは担当の判断者にだけ出す
 - **スレッドビュー**: 時系列・ネスト返信、メンション補完（@user）
 - **メンション作成**: コメント投稿時に申請者・判断者・関係者から対象ユーザーを任意選択し、`ds_message` 作成後に `ds_mention` を作成する
 - **関係者パネル**: 役割別リスト、追加ボタン（権限者のみ）
@@ -403,7 +411,7 @@ erDiagram
 | `Decision_OnCreated`                 | 判断確定時にステージ整合・判断結果共有・通知を行う | Dataverse: `ds_decision` 行追加                                           |
 | `Mention_OnCreated`                  | メンション対象ユーザーへ通知する                   | Dataverse: `ds_mention` 行追加                                            |
 | `Application_StalledReminder`        | 期限超過または停滞申請を判断者へリマインドする     | Recurrence: 毎朝 9:00 JST                                                 |
-| `Application_GenerateAiDecision`     | 申請の AI 判断を生成・更新する                     | Power Apps V2: Code Apps の Submitted 保存時 / 「AI判断更新」ボタン       |
+| `Application_GenerateAiDecision`     | アプリが集めた材料で AI 判断を生成して返す（保存はアプリ） | Power Apps V2: 担当の判断者が申請を開いたとき / 「AI判断更新」ボタン |
 | `Application_DelegationRequest_OnCreated` | Submitted申請の判断担当を安全に変更する       | Dataverse: `ds_delegationrequest` 行追加                                  |
 | `ApplicationResource_DescribeLink`   | 関連資料の URL を読んで説明文を生成する（G13）     | Power Apps V2: Code Apps の「説明を生成」ボタン                           |
 | `post_application_message`           | エージェントが申請の会話へ投稿する                 | Copilot Studio エージェントのツール呼び出し                               |
@@ -433,10 +441,10 @@ erDiagram
 | `Decision_OnCreated`                 | 申請 Lookup がある                                                                                      | 申請、判断者、判断選択肢、関係者を取得する。判断選択肢から次ステージを導出し、`ds_application.ds_stage` を更新する。`差し戻し` の場合だけ `ds_submittedat` をクリアする。通知前に当該 `ds_decision` を申請者・関係者へ `ReadAccess` 共有し、共有後に Outlook メール通知。Teams チャネル設定がある場合はチャネルにも投稿 | Dataverse, Microsoft Teams, Office 365 Outlook |
 | `Mention_OnCreated`                  | 対象ユーザー Lookup がある、`ds_isread` が false                                                        | メッセージと申請を取得し、対象ユーザーへ Outlook メール通知。Teams チャネル設定がある場合はチャネルにも投稿                                                                                                                                                                                                             | Dataverse, Microsoft Teams, Office 365 Outlook |
 | `Application_StalledReminder`        | `ds_stage` が Submitted、希望期限超過または `ds_submittedat` から 3 日以上経過。`modifiedon` は使わない | 対象申請ごとに判断者を取得し、Outlook メールで通知。Teams チャネル設定がある場合はチャネルにも投稿                                                                                                                                                                                                                      | Dataverse, Office 365 Outlook, Microsoft Teams |
-| `Application_GenerateAiDecision`     | 対象申請が Submitted。提出直後は会話履歴が空でもよい。類似過去案件は初回提出時から検索対象にする。      | 申請、関連資料、会話履歴、過去類似案件、判断選択肢を取得し、AI Builder `DecisionRecommendation` を実行。申請概要・会話概要・推奨判断・コメント・根拠を `ds_application` に保存し、Code Apps 呼び出し時は結果を返す。                                                                                                    | Dataverse, AI Builder                          |
+| `Application_GenerateAiDecision`     | 入力は材料の JSON 文字列1つ。Dataverse の読み書きはしない | `DecisionRecommendation` を実行し、結果の JSON を `message` に入れて返す。失敗時は `ok=false` を返す |
 | `Application_DelegationRequest_OnCreated` | 要求がPending、申請がSubmitted、実行者が現在担当または`ds_Admin`、変更先が有効な`DecisionFlow-Deciders` | `createdby`を実行者として再評価し、判断者を1名へ更新。要求と専用履歴へ結果を残し、成功後に新旧担当者と申請者へメール通知する。トリガー同時実行数は1。 | Dataverse, Office 365 Outlook |
 | `ApplicationResource_DescribeLink` | サイト URL とファイルの指し方（パス、または共有リンクを符号化した `u!…`）が渡される | **呼び出した本人の資格で** SharePoint を読む。共有リンクは `_api/v2.0/shares` で解決し、25 MB 以下なら中身を取得。AI Builder `ResourceDescription` でテキストを抽出し、`ResourceDescriptionText` で説明文を書く。生成した説明は Code Apps 側で**説明欄の末尾に追記**する（上書きしない） | SharePoint（**invoker**）, Dataverse, AI Builder |
-| `post_application_message` | 実行者が systemuser として解決でき、本文が空でなく、申請が存在する | エージェントの発話ではなく**認証済みユーザー変数**から渡された実行者で `ds_message` を作成する。境界は [AGENT_WRITE_BOUNDARY.md](AGENT_WRITE_BOUNDARY.md) | Dataverse |
+| `post_application_message` | 実行者がサインイン中の本人（invoker・`EqualUserId`）と一致し、本文が空でなく、申請が存在し、**承認グループの申請ではない**（グループの申請はアプリの会話欄から投稿する。2026-12-16） | エージェントの発話ではなく**認証済みユーザー変数**から渡された実行者で `ds_message` を作成する。境界は [AGENT_WRITE_BOUNDARY.md](AGENT_WRITE_BOUNDARY.md) | Dataverse |
 
 <!-- markdownlint-enable MD060 -->
 
@@ -496,12 +504,13 @@ Code Apps から呼ばれるフローの実行には、**Dataverse のセキュ�
 
 ### 4.5 AI 判断生成の起動条件
 
-- Code Apps で申請が Submitted になった保存時点で自動実行する。
-- Code Apps の判断タブにある「AI判断更新」ボタンから手動再実行できる。
-- `Application_GenerateAiDecision` は Power Apps V2 のインスタントフロー。Code Apps 利用者には Dataverse のセキュリティロール（App Opener 相当。`ds_Applicant` / `ds_Decider` / `ds_Admin` が満たす）と Power Automate の run-only 実行権限の**両方**が要る（`docs/DEPLOY_SETUP.md` 9-4）。編集権限（Owner）は開発・運用担当者に限定する。
-- Applicant は自分がアクセスできる Submitted 申請の AI 判断生成を実行できる。Decider は判断対象申請の AI 判断を手動更新できる。フローを所有者接続で実行する場合は、Code Apps から渡された申請 ID に対して呼び出しユーザーが申請者・判断者・関係者のいずれかであることをフロー側で検証する。
-- 初回提出時は会話履歴が空でも実行し、過去類似案件は初回提出時から検索対象にする。
-- 過去案件候補はトークン消費を抑えるため、同一カテゴリの判断済み案件を最大 30 件、補助候補として直近判断済み案件を最大 10 件に制限する。
+承認グループ専用（2026-12-16、`docs/AI_DECISION_GROUP_ONLY.md`）。
+
+- 担当の判断者が提出済みの申請を開いたとき、AI判断がまだ無ければ1回だけ自動で実行する。判断タブの「AI判断更新」から再実行できる（担当の判断者だけ）。
+- 材料（申請・関連資料・会話・判断選択肢・提出時の規程・同じ承認グループの決裁済み案件を最大30件）は、アプリが操作している本人の権限で読む。フローは AI を呼んで結果を返すだけで、保存はアプリが本人として `ds_aidecision` に行う。作れるかどうかはプラグインが判定する（担当の判断者・承認グループに登録済み・提出済み）。
+- 保存の直前に申請を読み直し、材料の指紋が変わっていれば保存しない。類似案件は、アプリが渡した過去案件と件名が一致するものだけを保存する。
+- 申請者向けの提出前AI確認・提出時AI判断は廃止した。旧方式（承認グループなし）の申請は、保存済みの結果を表示するだけで新しく実行しない。
+- `Application_GenerateAiDecision` は Power Apps V2 のインスタントフロー。Code Apps 利用者には Dataverse のセキュリティロールと Power Automate の run-only 実行権限の**両方**が要る（`docs/DEPLOY_SETUP.md` 9-4）。
 - AI Builder の出力は `structuredOutput` 直下と `structuredOutput.recommendation` 配下の両方を許容し、推奨判断は `recommendedOption` / `recommendedDecision` / `suggestedDecision`、コメントは `comment` / `recommendationReason` の両方を読み取る。
 - 会話ログが一定数たまったら要約する自動要約バッチは実装しない。
 
@@ -643,15 +652,13 @@ sequenceDiagram
     申->>App: 回答投稿（@関係者を追加）
     App->>DV: ds_participant 追加 + ds_message
 
-    DV-->>Flow: Submitted 保存時にAI判断生成トリガー
-    Flow->>DV: 申請+会話履歴+類似案件+判断選択肢を取得
+    判->>App: 提出済みの申請を開く（AI判断が無ければ自動）/ AI判断更新
+    App->>DV: 申請+会話+資料+同じグループの決裁済み案件を本人の権限で取得
+    App->>Flow: Application_GenerateAiDecision 実行（材料のJSON）
     Flow->>AI: DecisionRecommendation 実行
     AI-->>Flow: 申請概要+会話概要+推奨判断JSON
-    Flow->>DV: ds_application のAI判断列を更新
-
-    判->>App: AI判断更新
-    App->>Flow: Application_GenerateAiDecision 実行
-    Flow-->>App: 最新AI判断JSON
+    Flow-->>App: 結果JSON
+    App->>DV: ds_aidecision を本人として作成（プラグインが判定・チーム共有）
 
     申->>App: 資料URLを貼り「説明を生成」
     App->>Flow: ApplicationResource_DescribeLink 実行

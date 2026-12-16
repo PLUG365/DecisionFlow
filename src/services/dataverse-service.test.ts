@@ -14,11 +14,15 @@ const getDecisionOptions = vi.fn();
 const createDecisionOption = vi.fn();
 const getMessages = vi.fn();
 const getMentions = vi.fn();
+const createMentionRecord = vi.fn();
+const updateMentionRecord = vi.fn();
 const getParticipants = vi.fn();
 const getDecisions = vi.fn();
 const getResources = vi.fn();
 const getSystemUsers = vi.fn();
 const runAiDecision = vi.fn();
+const createAiDecisionRecord = vi.fn();
+const listAiDecisionRecords = vi.fn();
 const createDelegationRequest = vi.fn();
 const getDelegationRequest = vi.fn();
 const getDelegationHistories = vi.fn();
@@ -28,6 +32,13 @@ vi.mock("@microsoft/power-apps/app", () => ({
 }));
 
 vi.mock("@microsoft/power-apps/data", () => ({}));
+vi.mock("./approval-groups-service", () => ({
+  listGroups: vi.fn().mockResolvedValue([]),
+}));
+vi.mock("./ai-decisions-service", () => ({
+  createAiDecision: createAiDecisionRecord,
+  listAiDecisions: listAiDecisionRecords,
+}));
 
 vi.mock("@/generated/services/Ds_decisionsService", () => ({
   Ds_decisionsService: {
@@ -84,18 +95,22 @@ vi.mock("@/generated/services/Ds_decisionoptionsService", () => ({
 vi.mock("@/generated/services/Ds_mentionsService", () => ({
   Ds_mentionsService: {
     getAll: getMentions,
+    create: createMentionRecord,
+    update: updateMentionRecord,
   },
 }));
 
 vi.mock("@/generated/services/Ds_messagesService", () => ({
   Ds_messagesService: {
     getAll: getMessages,
+    create: vi.fn().mockResolvedValue({ success: true, data: { ds_messageid: "post" } }),
   },
 }));
 
 vi.mock("@/generated/services/Ds_participantsService", () => ({
   Ds_participantsService: {
     getAll: getParticipants,
+    create: vi.fn().mockResolvedValue({ success: true, data: { ds_participantid: "member" } }),
   },
 }));
 
@@ -117,6 +132,35 @@ vi.mock("@/services/application-generate-ai-decision-service", () => ({
     Run: runAiDecision,
   },
 }));
+
+describe("mention ownership", () => {
+  beforeEach(() => {
+    createMentionRecord.mockReset().mockResolvedValue({ success: true, data: { ds_mentionid: "mention" } });
+    updateMentionRecord.mockReset().mockResolvedValue({ success: true, data: {} });
+  });
+
+  it.each(["group", undefined])("uses the application group for both paths (%s)", async (groupId) => {
+    const { DataverseService } = await import("./dataverse-service");
+    await DataverseService.createMention({ ds_name: "note", _ds_targetuserid_value: "target", _ds_messageid_value: "post", groupId });
+    await DataverseService.addParticipantWithMention({
+      application: { ds_applicationid: "app", ds_name: "draft", _ds_approvalgroupid_value: groupId },
+      userId: "target", userName: "target", addedByUserId: "author", addedByUserName: "author",
+    });
+    expect(createMentionRecord).toHaveBeenCalledTimes(2);
+    for (const [payload] of createMentionRecord.mock.calls) expect(payload).not.toHaveProperty("groupId");
+    expect(updateMentionRecord).toHaveBeenCalledTimes(groupId ? 0 : 2);
+    if (!groupId) expect(updateMentionRecord).toHaveBeenCalledWith("mention", { ownerid: "target", owneridtype: "systemuser" });
+    await DataverseService.markMentionRead("mention");
+    expect(updateMentionRecord).toHaveBeenLastCalledWith("mention", { ds_isread: true });
+  });
+
+  it("does not transfer after a failed create", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    createMentionRecord.mockRejectedValueOnce(new Error("create failed"));
+    await expect(DataverseService.createMention({ ds_name: "note", _ds_targetuserid_value: "target", groupId: undefined })).rejects.toThrow("create failed");
+    expect(updateMentionRecord).not.toHaveBeenCalled();
+  });
+});
 
 describe("DataverseService category regulation payloads", () => {
   beforeEach(() => {
@@ -167,6 +211,11 @@ describe("DataverseService.requestApplicationDelegation", () => {
     createDelegationRequest.mockReset();
     getDelegationRequest.mockReset();
     updateApplicationRecord.mockClear();
+    // 承認グループより前の申請（グループなし）は、従来どおり担当変更要求を作る。
+    getApplicationRecord.mockResolvedValue({
+      success: true,
+      data: { ds_applicationid: "application-1" },
+    });
     createDelegationRequest.mockResolvedValue({
       success: true,
       data: { ds_delegationrequestid: "request-1" },
@@ -234,14 +283,12 @@ describe("DataverseService.requestApplicationDelegation", () => {
   });
 });
 
-describe("DataverseService submit confirmation operations", () => {
+describe("DataverseService submit operations", () => {
   beforeEach(() => {
     vi.resetModules();
     createApplicationRecord.mockReset();
     updateApplicationRecord.mockReset();
-    getApplicationRecord.mockReset();
     runAiDecision.mockReset();
-    getSystemUsers.mockResolvedValue({ success: true, data: [] });
     createApplicationRecord.mockResolvedValue({
       success: true,
       data: { ds_applicationid: "application-1", ds_name: "申請" },
@@ -250,27 +297,12 @@ describe("DataverseService submit confirmation operations", () => {
       success: true,
       data: { ds_applicationid: "application-1", ds_stage: 100000000 },
     });
-    runAiDecision.mockResolvedValue({
-      success: true,
-      data: {
-        ok: "true",
-        applicationid: "application-1",
-        message: "AI decision generated.",
-      },
-    });
-    getApplicationRecord.mockResolvedValue({
-      success: true,
-      data: {
-        ds_applicationid: "application-1",
-        ds_aidecisioncomment: "AI結果",
-      },
-    });
   });
 
-  it("saves a submitted attempt as Draft before running AI", async () => {
+  it("saves a submitted attempt as Draft first, without any AI", async () => {
     const { DataverseService } = await import("./dataverse-service");
 
-    await DataverseService.saveDraftForAiCheck({
+    await DataverseService.saveDraft({
       id: "application-1",
       ds_name: "申請",
       ds_body: "本文",
@@ -282,17 +314,10 @@ describe("DataverseService submit confirmation operations", () => {
       "application-1",
       expect.objectContaining({ ds_stage: 100000000, ds_submittedat: null }),
     );
+    expect(runAiDecision).not.toHaveBeenCalled();
   });
 
-  it("runs AI against the saved draft application id", async () => {
-    const { DataverseService } = await import("./dataverse-service");
-
-    await DataverseService.runAiPreCheck("application-1");
-
-    expect(runAiDecision).toHaveBeenCalledWith({ text: "application-1" });
-  });
-
-  it("sets Submitted and submittedAt only when final submit is confirmed", async () => {
+  it("sets Submitted and submittedAt on final submit, without any AI", async () => {
     const { DataverseService } = await import("./dataverse-service");
 
     await DataverseService.confirmFinalSubmit("application-1");
@@ -304,17 +329,132 @@ describe("DataverseService submit confirmation operations", () => {
     expect(updateApplicationRecord.mock.calls[0][1].ds_submittedat).toEqual(
       expect.any(String),
     );
+    expect(runAiDecision).not.toHaveBeenCalled();
   });
 
-  it("keeps Draft and clears submittedAt when applicant keeps draft", async () => {
+  it("never writes the application's own AI columns", async () => {
     const { DataverseService } = await import("./dataverse-service");
 
-    await DataverseService.keepDraftAfterAiCheck("application-1");
+    await DataverseService.updateApplication({
+      id: "application-1",
+      ds_body: "本文",
+      ds_aidecisioncomment: "古い列",
+      ds_aidecisionoptiontext: "承認",
+    });
 
-    expect(updateApplicationRecord).toHaveBeenCalledWith(
-      "application-1",
-      expect.objectContaining({ ds_stage: 100000000, ds_submittedat: null }),
-    );
+    const payload = updateApplicationRecord.mock.calls[0][1];
+    expect(Object.keys(payload).filter((key) => key.startsWith("ds_ai"))).toEqual([]);
+  });
+});
+
+describe("DataverseService.generateAiDecision (group only)", () => {
+  const appId = "aaaaaaaa-0000-0000-0000-000000000001";
+  const group = "bbbbbbbb-0000-0000-0000-000000000001";
+  const submitted = {
+    ds_applicationid: appId,
+    ds_name: "対象",
+    ds_body: "本文",
+    ds_stage: 100000001,
+    ds_regulationsnapshot: "規程",
+    _ds_approvalgroupid_value: group,
+    _ds_deciderid_value: "decider",
+  };
+  const result = {
+    applicationSummary: "要約", conversationSummary: "会話", recommendedOption: "承認",
+    comment: "コメント", risks: [], similarCases: [{ title: "過去" }],
+  };
+
+  beforeEach(() => {
+    vi.resetModules();
+    getApplicationRecord.mockReset().mockResolvedValue({ success: true, data: submitted });
+    getMessages.mockReset().mockResolvedValue({ success: true, data: [] });
+    getResources.mockReset().mockResolvedValue({ success: true, data: [] });
+    getDecisionOptions.mockReset().mockResolvedValue({ success: true, data: [{ ds_decisionoptionid: "opt", ds_name: "承認" }] });
+    getApplications.mockReset().mockResolvedValue({
+      success: true,
+      data: [
+        { ds_applicationid: "past-1", ds_name: "過去", ds_body: "過去本文", ds_stage: 100000004, _ds_approvalgroupid_value: group },
+        { ds_applicationid: "foreign", ds_name: "他グループ", ds_body: "見せない", ds_stage: 100000004, _ds_approvalgroupid_value: "other" },
+      ],
+    });
+    getDecisions.mockReset().mockResolvedValue({
+      success: true,
+      data: [{ ds_decisionid: "d", ds_name: "判断", ds_rationale: "理由", ds_decidedat: "2026-11-01T00:00:00Z", _ds_applicationid_value: "past-1", _ds_decisionoptionid_value: "opt" }],
+    });
+    runAiDecision.mockReset().mockResolvedValue({ success: true, data: { ok: "true", message: JSON.stringify(result) } });
+    createAiDecisionRecord.mockReset().mockResolvedValue({ ds_aidecisionid: "ai-1" });
+  });
+
+  it("refuses legacy, draft and decided applications before calling the AI", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    for (const data of [
+      { ...submitted, _ds_approvalgroupid_value: undefined },
+      { ...submitted, ds_stage: 100000000 },
+      { ...submitted, ds_stage: 100000004 },
+    ]) {
+      getApplicationRecord.mockResolvedValueOnce({ success: true, data });
+      await expect(DataverseService.generateAiDecision(appId)).rejects.toThrow();
+    }
+    expect(runAiDecision).not.toHaveBeenCalled();
+    expect(createAiDecisionRecord).not.toHaveBeenCalled();
+  });
+
+  it("refuses an id that is not a GUID", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    await expect(DataverseService.generateAiDecision("x or 1 eq 1")).rejects.toThrow();
+    expect(getApplicationRecord).not.toHaveBeenCalled();
+  });
+
+  it("sends only this group's past cases, read as the caller, and stores the result", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+
+    await DataverseService.generateAiDecision(appId);
+
+    const pastQuery = getApplications.mock.calls[0][0];
+    expect(pastQuery.filter).toContain(`_ds_approvalgroupid_value eq ${group}`);
+    expect(pastQuery.filter).toContain("ds_stage eq 100000004");
+    expect(pastQuery.filter).toContain(`ds_applicationid ne ${appId}`);
+    expect(pastQuery.top).toBe(30);
+    const sent = JSON.parse(runAiDecision.mock.calls[0][0].text);
+    expect(sent.applicationId).toBe(appId);
+    expect(sent.similarCases).toContain("過去本文");
+    expect(sent.similarCases).toContain("理由");
+    expect(sent.similarCases).not.toContain("見せない");
+    expect(sent.categoryRegulation).toContain("規程");
+    expect(createAiDecisionRecord).toHaveBeenCalledWith(expect.objectContaining({
+      applicationId: appId,
+      ds_decisionoptiontext: "承認",
+      ds_comment: "コメント",
+      ds_inputfingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+    }));
+  });
+
+  it("stores nothing when the application changed while the AI ran", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    getApplicationRecord
+      .mockResolvedValueOnce({ success: true, data: submitted })
+      .mockResolvedValueOnce({ success: true, data: { ...submitted, ds_body: "書き換え" } });
+
+    await expect(DataverseService.generateAiDecision(appId)).rejects.toThrow("申請が変わった");
+    expect(createAiDecisionRecord).not.toHaveBeenCalled();
+  });
+
+  it("stores nothing when the application was sent back while the AI ran", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    getApplicationRecord
+      .mockResolvedValueOnce({ success: true, data: submitted })
+      .mockResolvedValueOnce({ success: true, data: { ...submitted, ds_stage: 100000000 } });
+
+    await expect(DataverseService.generateAiDecision(appId)).rejects.toThrow();
+    expect(createAiDecisionRecord).not.toHaveBeenCalled();
+  });
+
+  it("stores nothing when the AI fails", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    runAiDecision.mockResolvedValueOnce({ success: true, data: { ok: "false", message: "失敗" } });
+
+    await expect(DataverseService.generateAiDecision(appId)).rejects.toThrow();
+    expect(createAiDecisionRecord).not.toHaveBeenCalled();
   });
 });
 
@@ -437,6 +577,7 @@ describe("DataverseService.getData", () => {
       });
 
     const { DataverseService } = await import("./dataverse-service");
+    vi.spyOn(DataverseService, "isCurrentUserAdmin").mockResolvedValue(true);
 
     const data = await DataverseService.getData();
 
@@ -517,6 +658,7 @@ describe("DataverseService.getData", () => {
     });
 
     const { DataverseService } = await import("./dataverse-service");
+    vi.spyOn(DataverseService, "isCurrentUserAdmin").mockResolvedValue(true);
 
     await DataverseService.getData();
 
@@ -528,6 +670,46 @@ describe("DataverseService.getData", () => {
         ds_regulationtext: expect.stringContaining("顧客影響"),
       }),
     );
+  });
+
+  it("leaves missing initial data alone when the user is not an administrator", async () => {
+    getCategories.mockResolvedValue({ success: true, data: [] });
+    getDecisionOptions.mockResolvedValue({ success: true, data: [] });
+
+    const { DataverseService } = await import("./dataverse-service");
+    const isAdmin = vi
+      .spyOn(DataverseService, "isCurrentUserAdmin")
+      .mockResolvedValue(false);
+
+    const data = await DataverseService.getData();
+
+    expect(isAdmin).toHaveBeenCalledTimes(1);
+    expect(createCategory).not.toHaveBeenCalled();
+    expect(createDecisionOption).not.toHaveBeenCalled();
+    expect(data.categories).toEqual([]);
+    expect(data.decisionOptions).toEqual([]);
+  });
+
+  it("does not check the role when no initial data is missing", async () => {
+    getCategories.mockResolvedValue({
+      success: true,
+      data: [{ ds_categoryid: "category-1", ds_name: "独自カテゴリ" }],
+    });
+    getDecisionOptions.mockResolvedValue({
+      success: true,
+      data: [
+        { ds_decisionoptionid: "option-1", ds_name: "承認" },
+        { ds_decisionoptionid: "option-2", ds_name: "却下" },
+        { ds_decisionoptionid: "option-3", ds_name: "差し戻し" },
+      ],
+    });
+
+    const { DataverseService } = await import("./dataverse-service");
+    const isAdmin = vi.spyOn(DataverseService, "isCurrentUserAdmin");
+
+    await DataverseService.getData();
+
+    expect(isAdmin).not.toHaveBeenCalled();
   });
 
   it("does not recreate default categories after administrators customize them", async () => {

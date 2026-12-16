@@ -6,16 +6,14 @@ import {
   buildLatestDecisionOptionNameLookup,
   canDecideApplication,
   canReassignApplication,
-  canEditMasterData,
-  canRefreshAiDecisionFromDecisionTab,
   canEditApplication,
   canReturnApplicationToDraft,
   DEFAULT_APPLICATION_BODY_PLACEHOLDER,
   getAiCheckWaitState,
-  getAiResultDialogConfig,
   getApplicationBodyPlaceholder,
   getApplicationDecisionDetailPath,
   getDecisionNextApplicationStage,
+  isDecisionHidingApplicationFromDecider,
   getDeciderQueueApplications,
   getDeciderQueueColumnKey,
   getDecisionReflectionWaitState,
@@ -48,12 +46,6 @@ import { ApplicationStage } from "@/types/decisionflow";
 describe("master management access", () => {
   it("shows master management navigation to every user", () => {
     expect(shouldShowMasterManagementNavigation()).toBe(true);
-  });
-
-  it("allows only admin or decider to edit master data", () => {
-    expect(canEditMasterData({ isAdmin: true, isDecider: false })).toBe(true);
-    expect(canEditMasterData({ isAdmin: false, isDecider: true })).toBe(true);
-    expect(canEditMasterData({ isAdmin: false, isDecider: false })).toBe(false);
   });
 });
 
@@ -717,16 +709,6 @@ describe("category regulation helpers", () => {
 });
 
 describe("AI check feedback helpers", () => {
-  it("allows decision-tab AI refresh before an application is decided", () => {
-    expect(canRefreshAiDecisionFromDecisionTab(100000000, false)).toBe(true);
-    expect(canRefreshAiDecisionFromDecisionTab(100000001, false)).toBe(true);
-  });
-
-  it("blocks decision-tab AI refresh only after decided or while pending", () => {
-    expect(canRefreshAiDecisionFromDecisionTab(100000004, false)).toBe(false);
-    expect(canRefreshAiDecisionFromDecisionTab(100000001, true)).toBe(false);
-  });
-
   it("shows a blocking wait message while AI judgment is running", () => {
     expect(getAiCheckWaitState(true)).toEqual({
       visible: true,
@@ -735,24 +717,6 @@ describe("AI check feedback helpers", () => {
         "申請内容とカテゴリ別レギュレーションを確認しています。このままお待ちください ☕",
     });
     expect(getAiCheckWaitState(false).visible).toBe(false);
-  });
-
-  it("uses a read-only AI result dialog for draft pre-check", () => {
-    expect(getAiResultDialogConfig("draft")).toEqual({
-      title: "AI事前確認が完了しました ✨",
-      primaryLabel: "閉じる",
-      showFinalSubmit: false,
-      showKeepDraft: false,
-    });
-  });
-
-  it("uses final submit actions for submit-time AI result dialog", () => {
-    expect(getAiResultDialogConfig("submit")).toEqual({
-      title: "AI判断結果を確認しましたか？ 🔎",
-      primaryLabel: "本提出",
-      showFinalSubmit: true,
-      showKeepDraft: true,
-    });
   });
 
   it("builds a decision-tab detail link for AI result details", () => {
@@ -799,6 +763,23 @@ describe("getDecisionNextApplicationStage", () => {
   it("returns decided for regular decision options", () => {
     expect(getDecisionNextApplicationStage("承認")).toBe(100000004);
     expect(getDecisionNextApplicationStage(undefined)).toBe(100000004);
+  });
+});
+
+describe("isDecisionHidingApplicationFromDecider", () => {
+  it("is true only for a send-back on a grouped application", () => {
+    expect(
+      isDecisionHidingApplicationFromDecider({ grouped: true, nextStage: 100000000 }),
+    ).toBe(true);
+  });
+
+  it("is false for a grouped approval and for legacy applications", () => {
+    expect(
+      isDecisionHidingApplicationFromDecider({ grouped: true, nextStage: 100000004 }),
+    ).toBe(false);
+    expect(
+      isDecisionHidingApplicationFromDecider({ grouped: false, nextStage: 100000000 }),
+    ).toBe(false);
   });
 });
 

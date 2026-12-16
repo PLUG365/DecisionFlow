@@ -1,6 +1,66 @@
 # DecisionFlow Migrations
 
-> 最終更新: 2026-05-22
+> 最終更新: 2026-12-16
+
+## 2026-12-16 AI判断テーブル `ds_aidecision`（承認グループ専用）
+
+### 背景（AI判断）
+
+AI判断は同じ承認グループの過去案件を材料にするため、申請者も読める `ds_application` の `ds_ai*` 列には置けない。グループのチームにだけ共有する別テーブルへ移した（`docs/AI_DECISION_GROUP_ONLY.md`）。
+
+### 対象（AI判断）
+
+- 新テーブル `ds_aidecision`（列: `ds_applicationsummary` / `ds_conversationsummary` / `ds_comment` / `ds_basis` は Memo、`ds_decisionoptiontext` String(200)、`ds_inputfingerprint` String(100)）
+- 関連 `ds_aidecision_ds_application`（削除だけ Cascade。共有・共有解除・割り当て・親の変更は NoCascade）
+- ロール: `ds_Applicant` は権限なし、`ds_Decider` は Create / Read / Append（Basic）、`ds_Admin` は全権
+- 承認プラグインのステップ6件（`ds_aidecision` の Create / Update / Delete × Pre / Post）。合計66件
+- フロー `Application_GenerateAiDecision`（AIだけを呼ぶ形）と `post_application_message`（グループの申請を拒否）
+
+### 実行手順（AI判断）
+
+1. グループ付きの申請に残っている `ds_ai*` 列の値を、新しいプラグインを入れる前に消す（入れた後は書き込みが拒否される）。
+2. `DECISIONFLOW_APPROVAL_GROUPS=1` で `py scripts/setup_dataverse.py --schema-only`（日本語の環境では `DATAVERSE_LANGUAGE_CODE=1041`。1033 のままだと列の作成で 0x80044195 になる）。
+3. `DECISIONFLOW_APPROVAL_GROUPS=1` で `py scripts/setup_security_roles.py`。
+4. プラグインのアセンブリを更新し、`ds_aidecision` のステップ6件を登録する（ソリューション `DecisionSupport` に含める）。
+5. `py scripts/deploy_ai_decision.py` と `py scripts/deploy_agent_message_flow.py`。
+6. アプリのデータソースに `ds_aidecision` を追加して配信する（`npx power-apps add-data-source --api-id dataverse --resource-name ds_aidecision`）。
+
+### 検証（AI判断）
+
+DevTest（2026-12-16）: 関連の連鎖設定、ロールの権限、ステップ66件すべて有効、DLL の読み戻し一致を確認。試験ユーザー本人のサインインで、作成できるのが担当の判断者だけであること、チームにだけ共有され申請者が読めないこと、作った人に個別の共有が残らないこと、差し戻し・取り下げで削除されること、直接の更新・削除が拒否されることを確認。
+
+## 2026-12-15 申請削除時の子レコード Cascade Delete（承認グループ向け・未適用）
+
+### 背景（削除連鎖）
+
+承認グループ案件の下書きは、会話・関係者・資料・判断・担当変更履歴ごと削除できる（2026-12-15 決定）。従来の RemoveLink（子を残して紐付けだけ外す）では、紐付け解除を承認グループのプラグインが付け替えとして拒否し、子のある下書きを削除できなかった。
+
+### 対象（削除連鎖）
+
+- `ds_message_ds_application`、`ds_participant_ds_application`、`ds_applicationresource_ds_application`、`ds_decision_ds_application`、`ds_decisioncard_ds_application`、`ds_delegationrequest_ds_application`、`ds_delegationhistory_ds_application`、`ds_mention_ds_message`: Delete = Cascade
+- 返信 `ds_message_ds_message_parent` は自己参照のため RemoveLink のまま（プラグインが連鎖の中の紐付け解除だけ通す）
+- 旧方式（グループなし）の申請にも効く。プラグイン有効中は旧方式も下書きだけ削除できる（判断済みの判断を守る）
+
+### 実行手順（削除連鎖）
+
+旧方式にも影響する。プラグインが無効だと、判断済み申請の削除で判断記録も消える。設定を戻しても削除済みデータは復元されない。
+
+1. 対象環境と8件の変更前設定を確認し、復旧手段と作業時間帯を人が承認する。申請と子行への書き込みを止め、他のスキーマ変更も止める。
+2. 新版プラグインを先に有効化し、申請の削除を同期で保護していることを確認する。スクリプトはプラグインの稼働を検査しない。
+3. 8件が RemoveLink または Cascade のときだけ適用する。更新は1件ずつで、一括で巻き戻せない。失敗時は書き込み停止と保護を維持し、引数なしで現状を読み直す。変更前と比較し、他の連鎖設定に差異がないことを確認してから再実行する。Cascade 済みの関連は飛ばす。
+4. 8件の設定と返信の RemoveLink を確認し、試験用データで削除の成功・拒否と子行の状態を確認してから利用を再開する。プラグインを無効に戻す場合は、先に関連設定を変更前に戻して確認する。
+
+```powershell
+py scripts/migrate_cascade_delete.py          # 現在の設定を表示するだけ
+py scripts/migrate_cascade_delete.py --apply  # Delete=Cascade に変更
+```
+
+### 検証（削除連鎖）
+
+```powershell
+py -m unittest tests.test_cascade_delete_migration
+./server/approval/verify.ps1
+```
 
 ## 2026-05-22 ds_decision 閲覧権限補正
 
