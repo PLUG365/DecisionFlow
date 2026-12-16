@@ -45,7 +45,7 @@ GROUP_MODE = os.getenv("DECISIONFLOW_APPROVAL_GROUPS") == "1"
 if GROUP_MODE:
     from approval_schema import group_privileges
     TABLE_LOGICAL_NAMES.extend(f"{PREFIX}_{entity}" for entity in (
-        "approvalgroup", "approvalmember", "commentdelivery"
+        "approvalgroup", "approvalmember", "commentdelivery", "aidecision"
     ))
 
 

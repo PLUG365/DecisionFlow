@@ -14,8 +14,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT))
 
 import deploy_access_flows as access
-import deploy_agent_message_flow as chat
-import deploy_ai_decision as ai
 import deploy_notification_flows as notice
 from approval_schema import group_privileges
 
@@ -76,20 +74,8 @@ class GroupModeFlowTest(unittest.TestCase):
         run_after = json.dumps({name: action.get("runAfter") for name, action in flow.items()})
         self.assertNotIn("Grant_decision_access_to_participants", run_after)
 
-    def test_ai_conflict_check_ignores_comments_and_resources(self):
-        flow = actions(ai.build_ai_decision_flow_clientdata({ai.DATAVERSE_CONNECTOR: "ds_dv"}, "test"))
-        check = json.dumps(flow["Validate_unchanged"]["expression"])
-        self.assertNotIn("versionnumber", check)
-        for field in ("ds_name", "ds_body", "ds_duedate", "ds_stage", "ds_regulationsnapshot",
-                      "_ds_categoryid_value", "_ds_approvalgroupid_value"):
-            self.assertIn(field, check)
-        stale = flow["Validate_unchanged"]["else"]["actions"]
-        response = next(a for a in stale.values() if a["type"] == "Response")
-        self.assertEqual(response["inputs"]["body"]["ok"], "false")
-
     def test_inactive_groups_still_authorize_existing_applications(self):
-        for raw in (chat.build_post_application_message_clientdata(),
-                    notice.build_comment_created_clientdata(REFS)):
+        for raw in (notice.build_comment_created_clientdata(REFS),):
             found = list(find_actions(actions(raw), "List_approval_groups"))
             self.assertTrue(found)
             for action in found:

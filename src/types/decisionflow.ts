@@ -152,6 +152,24 @@ export type Decision = {
   _ds_decisionoptionid_value?: string;
 };
 
+/**
+ * AI判断（2026-12-16〜）。承認グループと管理者だけが読める（docs/AI_DECISION_GROUP_ONLY.md）。
+ * 申請者の画面では読めない（403）のが正常なので、取得できない場合は空として扱う。
+ */
+export type AiDecisionRecord = {
+  ds_aidecisionid: string;
+  ds_name?: string;
+  ds_applicationsummary?: string;
+  ds_conversationsummary?: string;
+  ds_decisionoptiontext?: string;
+  ds_comment?: string;
+  ds_basis?: string;
+  ds_inputfingerprint?: string;
+  createdon?: string;
+  _ds_applicationid_value?: string;
+  _createdby_value?: string;
+};
+
 export type ApplicationResource = {
   ds_applicationresourceid: string;
   ds_name: string;
@@ -205,6 +223,8 @@ export type DecisionFlowData = {
   resources: ApplicationResource[];
   users: SystemUser[];
   delegationHistories: DelegationHistoryFetch;
+  /** Only rows the user may read; null when the user has no read privilege at all. */
+  aiDecisions?: AiDecisionRecord[] | null;
 };
 
 export interface ApprovalGroup {

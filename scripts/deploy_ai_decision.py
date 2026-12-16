@@ -25,6 +25,7 @@ DATAVERSE_CONNECTOR = "shared_commondataserviceforapps"
 DATAVERSE_CONNECTOR_AI = "shared_commondataserviceforapps_1"
 AI_PROMPT_NAME = "DecisionRecommendation"
 AI_FLOW_NAME = "Application_GenerateAiDecision"
+FLOW_DESCRIPTION = "Code Apps が利用者の権限で集めた材料で AI Builder を呼び、結果を返すだけ（Dataverse の読み書きはしない）。"
 
 AI_INPUT_DEFINITIONS = [
     {"id": "application", "text": "application", "type": "text", "quickTestValue": "タイトル: 顧客案件: 見積条件の例外承認\n本文: 重要顧客向けの提案で通常条件から外れる支払条件を提示したい。"},
@@ -164,26 +165,6 @@ def _workflow_definition(actions: dict, triggers: dict) -> dict:
     }
 
 
-def _clientdata(definition: dict, connection_refs: dict[str, str]) -> str:
-    refs = {
-        connector: {
-            "runtimeSource": "embedded",
-            "connection": {"connectionReferenceLogicalName": logical_name},
-            "api": {"name": DATAVERSE_CONNECTOR},
-        }
-        for connector, logical_name in connection_refs.items()
-    }
-    refs.setdefault(
-        DATAVERSE_CONNECTOR_AI,
-        {
-            "runtimeSource": "embedded",
-            "connection": {"connectionReferenceLogicalName": connection_refs[DATAVERSE_CONNECTOR]},
-            "api": {"name": DATAVERSE_CONNECTOR},
-        },
-    )
-    return json.dumps({"properties": {"definition": definition, "connectionReferences": refs}, "schemaVersion": "1.0.0.0"}, ensure_ascii=False)
-
-
 def _powerapp_text_input(title: str, description: str) -> dict:
     return {"title": title, "type": "string", "x-ms-content-hint": "TEXT", "x-ms-dynamically-added": True, "description": description}
 
@@ -204,155 +185,66 @@ def _openapi_action(operation_id: str, parameters: dict, run_after: dict | None 
     }
 
 
+# The app gathers these with the caller's own permissions and sends them as one JSON text.
+PROMPT_INPUT_KEYS = [d["id"] for d in AI_INPUT_DEFINITIONS]
+RESULT_KEYS = ["applicationSummary", "conversationSummary", "recommendedOption", "comment", "risks", "similarCases"]
+
+
 def build_ai_decision_flow_clientdata(connection_refs: dict[str, str], model_id: str, prefix: str = PREFIX) -> str:
+    """AI only (2026-12-16 decision, docs/AI_DECISION_GROUP_ONLY.md).
+
+    The flow neither reads nor writes Dataverse rows: the Code App reads the prompt inputs as
+    the signed-in user (so nothing they cannot read reaches the prompt), and the app writes the
+    result to ds_aidecision as that user, where the approval plugin decides who may. The only
+    connector call is the AI Builder prompt, which runs on the embedded connection.
+    """
+    del prefix  # Kept for the caller's signature; the flow touches no table.
+
     def ai_output(path: str) -> str:
         return f"outputs('Run_AI_Prompt')?['body/responsev2/predictionOutput/structuredOutput/{path}']"
+
+    def first_of(*paths: str, empty: str = "''") -> str:
+        return "coalesce(" + ", ".join(ai_output(p) for p in paths) + f", {empty})"
 
     triggers = {
         "manual": {
             "type": "Request",
             "kind": "PowerAppV2",
-            "inputs": {"schema": {"type": "object", "properties": {"text": _powerapp_text_input("applicationId", "AI 判断を生成する申請 ID")}, "required": ["text"]}},
+            "inputs": {"schema": {"type": "object", "properties": {"text": _powerapp_text_input("promptInputs", "AI 判断の材料（JSON）。アプリが利用者の権限で集める")}, "required": ["text"]}},
         }
     }
+    response_schema = {"type": "object", "properties": {"ok": _response_text_output("ok"), "applicationid": _response_text_output("applicationid"), "message": _response_text_output("message")}, "additionalProperties": {}}
+    result = {
+        "applicationSummary": f"@{first_of('applicationSummary', 'recommendation/applicationSummary')}",
+        "conversationSummary": f"@{first_of('conversationSummary', 'recommendation/conversationSummary')}",
+        "recommendedOption": f"@{first_of('recommendedOption', 'recommendation/recommendedOption', 'recommendedDecision', 'recommendation/recommendedDecision', 'suggestedDecision', 'recommendation/suggestedDecision')}",
+        "comment": f"@{first_of('comment', 'recommendation/comment', 'recommendationReason', 'recommendation/recommendationReason')}",
+        "risks": f"@{first_of('risks', 'recommendation/risks', empty='json(' + chr(39) + '[]' + chr(39) + ')')}",
+        "similarCases": f"@{first_of('similarCases', 'recommendation/similarCases', empty='json(' + chr(39) + '[]' + chr(39) + ')')}",
+    }
     actions = {
-        "Get_application": _openapi_action("GetItem", {"entityName": f"{prefix}_applications", "recordId": "@triggerBody()?['text']", "$select": f"{prefix}_applicationid,{prefix}_name,{prefix}_body,{prefix}_stage,{prefix}_duedate,{prefix}_submittedat,_{prefix}_categoryid_value"}),
-        "List_category_regulation": _openapi_action("ListRecords", {"entityName": f"{prefix}_categories", "$filter": f"{prefix}_categoryid eq @{{coalesce(outputs('Get_application')?['body/_{prefix}_categoryid_value'], '00000000-0000-0000-0000-000000000000')}}", "$select": f"{prefix}_categoryid,{prefix}_name,{prefix}_regulationtext", "$top": 1}, {"Get_application": ["Succeeded"]}),
-        "List_messages": _openapi_action("ListRecords", {"entityName": f"{prefix}_messages", "$filter": f"_{prefix}_applicationid_value eq @{{triggerBody()?['text']}}", "$select": f"{prefix}_body,createdon", "$orderby": "createdon asc"}, {"List_category_regulation": ["Succeeded"]}),
-        "List_resources": _openapi_action("ListRecords", {"entityName": f"{prefix}_applicationresources", "$filter": f"_{prefix}_applicationid_value eq @{{triggerBody()?['text']}}", "$select": f"{prefix}_name,{prefix}_url,{prefix}_description"}, {"List_messages": ["Succeeded"]}),
-        "List_decision_options": _openapi_action("ListRecords", {"entityName": f"{prefix}_decisionoptions", "$select": f"{prefix}_name,{prefix}_description", "$orderby": f"{prefix}_sortorder asc"}, {"List_resources": ["Succeeded"]}),
-        # 同一カテゴリの過去申請。AI 生成列ではなく申請本文そのものを渡す
-        # （AI 列は「AI が過去に出した推奨」であって人が下した判断ではない）。
-        "List_similar_applications": _openapi_action("ListRecords", {"entityName": f"{prefix}_applications", "$filter": f"{prefix}_applicationid ne @{{triggerBody()?['text']}} and {prefix}_stage eq 100000004 and _{prefix}_categoryid_value eq @{{coalesce(outputs('Get_application')?['body/_{prefix}_categoryid_value'], '00000000-0000-0000-0000-000000000000')}}", "$select": f"{prefix}_applicationid,{prefix}_name,{prefix}_body", "$top": 30, "$orderby": "modifiedon desc"}, {"List_decision_options": ["Succeeded"]}),
-        # 実際に人が下した判断。判断結果名と理由は ds_decision にしかない。
-        "List_recent_decisions": _openapi_action("ListRecords", {"entityName": f"{prefix}_decisions", "$filter": f"_{prefix}_applicationid_value ne @{{triggerBody()?['text']}}", "$select": f"{prefix}_decisionid,{prefix}_rationale,{prefix}_decidedat,_{prefix}_applicationid_value", "$expand": f"{prefix}_applicationid($select={prefix}_name,_{prefix}_categoryid_value),{prefix}_decisionoptionid($select={prefix}_name)", "$top": 20, "$orderby": f"{prefix}_decidedat desc"}, {"List_similar_applications": ["Succeeded"]}),
-        "Build_prompt_inputs": {
-            "type": "Compose",
-            "runAfter": {"List_recent_decisions": ["Succeeded"]},
-            "inputs": {
-                "application": f"@{{concat('利用文脈: ', if(equals(outputs('Get_application')?['body/{prefix}_stage'], 100000001), '判断者向け判断支援', '申請者向け提出前確認'), '\\nタイトル: ', outputs('Get_application')?['body/{prefix}_name'], '\\n本文: ', coalesce(outputs('Get_application')?['body/{prefix}_body'], ''), '\\n希望期限: ', coalesce(outputs('Get_application')?['body/{prefix}_duedate'], '未設定'))}}",
-                "resources": "@string(outputs('List_resources')?['body/value'])",
-                "conversation": "@if(empty(outputs('List_messages')?['body/value']), '提出時点では会話履歴はありません。', string(outputs('List_messages')?['body/value']))",
-                "similarCases": "@concat('同一カテゴリの過去申請: ', if(empty(outputs('List_similar_applications')?['body/value']), 'なし', string(outputs('List_similar_applications')?['body/value'])), '\n過去の判断（判断結果と理由。ds_decisionoptionid.ds_name が判断結果、ds_rationale が判断者の理由）: ', if(empty(outputs('List_recent_decisions')?['body/value']), 'なし', string(outputs('List_recent_decisions')?['body/value'])))",
-                "decisionOptions": "@string(outputs('List_decision_options')?['body/value'])",
-                "categoryRegulation": f"@if(or(empty(outputs('List_category_regulation')?['body/value']), empty(first(outputs('List_category_regulation')?['body/value'])?['{prefix}_regulationtext'])), 'カテゴリ固有のレギュレーションは未設定です。通常のAI判断を継続してください。', concat('カテゴリ別レギュレーション: ', first(outputs('List_category_regulation')?['body/value'])?['{prefix}_regulationtext']))",
-            },
-        },
+        "Parse_inputs": {"type": "Compose", "runAfter": {}, "inputs": "@json(triggerBody()?['text'])"},
         "Run_AI_Prompt": _openapi_action(
             "aibuilderpredict_customprompt",
-            {
-                "recordId": model_id,
-                "item/requestv2/application": "@outputs('Build_prompt_inputs')?['application']",
-                "item/requestv2/resources": "@outputs('Build_prompt_inputs')?['resources']",
-                "item/requestv2/conversation": "@outputs('Build_prompt_inputs')?['conversation']",
-                "item/requestv2/similarCases": "@outputs('Build_prompt_inputs')?['similarCases']",
-                "item/requestv2/decisionOptions": "@outputs('Build_prompt_inputs')?['decisionOptions']",
-                "item/requestv2/categoryRegulation": "@outputs('Build_prompt_inputs')?['categoryRegulation']",
+            {"recordId": model_id} | {
+                f"item/requestv2/{key}": f"@{{coalesce(outputs('Parse_inputs')?['{key}'], '')}}" for key in PROMPT_INPUT_KEYS
             },
-            {"Build_prompt_inputs": ["Succeeded"]},
+            {"Parse_inputs": ["Succeeded"]},
             DATAVERSE_CONNECTOR_AI,
         ),
-        "Build_basis_json": {
-            "type": "Compose",
-            "runAfter": {"Run_AI_Prompt": ["Succeeded"]},
-            "inputs": f"@string(json(concat('{{\"risks\":', string(coalesce({ai_output('risks')}, {ai_output('recommendation/risks')}, json('[]'))), ',\"similarCases\":', string(coalesce({ai_output('similarCases')}, {ai_output('recommendation/similarCases')}, json('[]'))), ',\"regulationContext\":{{\"considered\":', if(startsWith(outputs('Build_prompt_inputs')?['categoryRegulation'], 'カテゴリ別レギュレーション:'), 'true', 'false'), ',\"audience\":\"', if(equals(outputs('Get_application')?['body/{prefix}_stage'], 100000001), 'deciderReview', 'applicantPreSubmit'), '\",\"message\":\"', if(startsWith(outputs('Build_prompt_inputs')?['categoryRegulation'], 'カテゴリ別レギュレーション:'), 'カテゴリ別レギュレーションを考慮しました。', 'カテゴリ固有のレギュレーションは未設定です。'), '\"}}}}')))",
-        },
-        "Update_application_ai_decision": _openapi_action(
-            "UpdateRecord",
-            {
-                "entityName": f"{prefix}_applications",
-                "recordId": "@triggerBody()?['text']",
-                "item": {
-                    f"{prefix}_aiapplicationsummary": f"@coalesce({ai_output('applicationSummary')}, {ai_output('recommendation/applicationSummary')})",
-                    f"{prefix}_aiconversationsummary": f"@coalesce({ai_output('conversationSummary')}, {ai_output('recommendation/conversationSummary')})",
-                    f"{prefix}_aidecisionoptiontext": f"@coalesce({ai_output('recommendedOption')}, {ai_output('recommendation/recommendedOption')}, {ai_output('recommendedDecision')}, {ai_output('recommendation/recommendedDecision')}, {ai_output('suggestedDecision')}, {ai_output('recommendation/suggestedDecision')})",
-                    f"{prefix}_aidecisioncomment": f"@coalesce({ai_output('comment')}, {ai_output('recommendation/comment')}, {ai_output('recommendationReason')}, {ai_output('recommendation/recommendationReason')})",
-                    f"{prefix}_aidecisionbasis": "@outputs('Build_basis_json')",
-                    f"{prefix}_aidecisionupdatedat": "@utcNow()",
-                },
-            },
-            {"Build_basis_json": ["Succeeded"]},
-        ),
-        "Respond_success": {"type": "Response", "kind": "PowerApp", "runAfter": {"Update_application_ai_decision": ["Succeeded"]}, "inputs": {"statusCode": 200, "body": {"ok": "true", "applicationid": "@{triggerBody()?['text']}", "message": "AI decision generated."}, "schema": {"type": "object", "properties": {"ok": _response_text_output("ok"), "applicationid": _response_text_output("applicationid"), "message": _response_text_output("message")}, "additionalProperties": {}}}},
-        "Respond_failure": {"type": "Response", "kind": "PowerApp", "runAfter": {"Run_AI_Prompt": ["Failed", "TimedOut"], "Update_application_ai_decision": ["Failed", "TimedOut"]}, "inputs": {"statusCode": 200, "body": {"ok": "false", "applicationid": "@{triggerBody()?['text']}", "message": "AI decision generation failed."}, "schema": {"type": "object", "properties": {"ok": _response_text_output("ok"), "applicationid": _response_text_output("applicationid"), "message": _response_text_output("message")}, "additionalProperties": {}}}},
+        "Build_result": {"type": "Compose", "runAfter": {"Run_AI_Prompt": ["Succeeded"]}, "inputs": result},
+        "Respond_success": {"type": "Response", "kind": "PowerApp", "runAfter": {"Build_result": ["Succeeded"]}, "inputs": {"statusCode": 200, "body": {"ok": "true", "applicationid": "@{outputs('Parse_inputs')?['applicationId']}", "message": "@{string(outputs('Build_result'))}"}, "schema": response_schema}},
+        "Respond_failure": {"type": "Response", "kind": "PowerApp", "runAfter": {"Build_result": ["Failed", "Skipped", "TimedOut"]}, "inputs": {"statusCode": 200, "body": {"ok": "false", "applicationid": "", "message": "AI decision generation failed."}, "schema": response_schema}},
     }
-    if os.getenv("DECISIONFLOW_APPROVAL_GROUPS") != "1":
-        return _clientdata(_workflow_definition(actions=actions, triggers=triggers), connection_refs)
-
-    # A shared summary must never expose an unrelated application's content,
-    # including through a legacy application being regenerated after migration.
-    del actions["List_similar_applications"], actions["List_recent_decisions"]
-    app = "outputs('Get_application')?['body/"
-    group = f"{app}_{prefix}_approvalgroupid_value']"
-    snapshot = f"{app}{prefix}_regulationsnapshot']"
-    actions["Get_application"]["inputs"]["parameters"]["$select"] += (
-        f",_{prefix}_approvalgroupid_value,{prefix}_regulationsnapshot,_createdby_value,_{prefix}_deciderid_value"
-    )
-    actions["Read_ai_caller"] = _openapi_action("ListRecords", {
-        "entityName": "systemusers", "$select": "systemuserid",
-        "$filter": "isdisabled eq false and Microsoft.Dynamics.CRM.EqualUserId(PropertyName='systemuserid')",
-    }, {"Get_application": ["Succeeded"]})
-    caller = "@body('Read_ai_caller')?['value']?[0]?['systemuserid']"
-    actions["Validate_ai_actor"] = {
-        "type": "If", "runAfter": {"Read_ai_caller": ["Succeeded"]},
-        "expression": {"and": [
-            {"equals": ["@length(body('Read_ai_caller')?['value'])", 1]},
-            {"or": [
-                {"equals": [caller, f"@{app}_createdby_value']"]},
-                {"and": [
-                    {"equals": [caller, f"@{app}_{prefix}_deciderid_value']"]},
-                    {"or": [{"equals": [f"@{app}{prefix}_stage']", stage]}
-                            for stage in (100000001, 100000004)]},
-                ]},
-            ]},
-        ]},
-        "actions": {},
-        "else": {"actions": {"Stop_forbidden": {"type": "Terminate", "inputs": {"runStatus": "Cancelled"}}}},
-    }
-    actions["List_category_regulation"]["runAfter"] = {"Validate_ai_actor": ["Succeeded"]}
-    prompt = actions["Build_prompt_inputs"]
-    prompt["runAfter"] = {"List_decision_options": ["Succeeded"]}
-    prompt["inputs"]["similarCases"] = "他案件は参照不可。similarCases は空配列にしてください。"
-    legacy = prompt["inputs"]["categoryRegulation"].removeprefix("@")
-    prompt["inputs"]["categoryRegulation"] = (
-        f"@if(or(empty({group}),equals({app}{prefix}_stage'],100000000)), {legacy}, if(empty({snapshot}), "
-        f"'規程未設定。適合判定は行わないでください。', concat('カテゴリ別レギュレーション: ', {snapshot})))"
-    )
-    # Use the canonical record GUID in queries, never raw text from Power Apps.
-    for name in ("List_messages", "List_resources"):
-        params = actions[name]["inputs"]["parameters"]
-        params["$filter"] = f"_{prefix}_applicationid_value eq @{{{app}{prefix}_applicationid']}}"
-    # Compare only what the AI read. Comments, resources and read flags also touch the
-    # application's lock column (and so its version number) and must not discard results.
-    inputs = [f"{prefix}_name", f"{prefix}_body", f"{prefix}_duedate", f"{prefix}_stage",
-              f"{prefix}_regulationsnapshot", f"_{prefix}_categoryid_value", f"_{prefix}_approvalgroupid_value"]
-    actions["Read_current_application"] = _openapi_action("GetItem", {
-        "entityName": f"{prefix}_applications",
-        "recordId": f"@{app}{prefix}_applicationid']",
-        "$select": ",".join(inputs),
-    }, {"Build_basis_json": ["Succeeded"]})
-    current = "outputs('Read_current_application')?['body/"
-    stale = json.loads(json.dumps(actions["Respond_failure"]))
-    stale["runAfter"] = {}
-    stale["inputs"]["body"]["message"] = "申請内容が変わったため、AI事前確認をやり直してください。"
-    actions["Validate_unchanged"] = {
-        "type": "If", "runAfter": {"Read_current_application": ["Succeeded"]},
-        "expression": {"and": [
-            {"equals": [f"@string(coalesce({app}{field}'], ''))", f"@string(coalesce({current}{field}'], ''))"]}
-            for field in inputs
-        ]},
-        "actions": {},
-        "else": {"actions": {
-            "Respond_stale": stale,
-            "Stop_stale_result": {"type": "Terminate", "runAfter": {"Respond_stale": ["Succeeded"]},
-                                  "inputs": {"runStatus": "Cancelled"}},
-        }},
-    }
-    actions["Update_application_ai_decision"]["runAfter"] = {"Validate_unchanged": ["Succeeded"]}
     definition = _workflow_definition(actions=actions, triggers=triggers)
-    result = json.loads(_clientdata(definition, connection_refs))
-    result["properties"]["connectionReferences"][DATAVERSE_CONNECTOR]["runtimeSource"] = "invoker"
-    return json.dumps(result, ensure_ascii=False)
+    refs = {
+        DATAVERSE_CONNECTOR_AI: {
+            "runtimeSource": "embedded",
+            "connection": {"connectionReferenceLogicalName": connection_refs[DATAVERSE_CONNECTOR]},
+            "api": {"name": DATAVERSE_CONNECTOR},
+        }
+    }
+    return json.dumps({"properties": {"definition": definition, "connectionReferences": refs}, "schemaVersion": "1.0.0.0"}, ensure_ascii=False)
 
 
 def _read_environment_id() -> str:
@@ -499,7 +391,7 @@ def activate_flow(session: requests.Session, workflow_id: str, body: dict) -> No
 def create_flow(clientdata: str) -> str:
     session = get_session()
     session.headers["MSCRM.SolutionUniqueName"] = SOLUTION_NAME
-    body = {"name": AI_FLOW_NAME, "type": 1, "category": 5, "statecode": 0, "statuscode": 1, "primaryentity": "none", "clientdata": clientdata, "description": "Code Apps から申請 ID を受け取り AI 判断を生成して ds_application に保存する。"}
+    body = {"name": AI_FLOW_NAME, "type": 1, "category": 5, "statecode": 0, "statuscode": 1, "primaryentity": "none", "clientdata": clientdata, "description": FLOW_DESCRIPTION}
     response = session.post(f"{API}/workflows", json=body)
     if not response.ok:
         debug_path = ROOT / "scripts" / f"{_safe_debug_name(AI_FLOW_NAME)}_debug.json"
@@ -523,7 +415,7 @@ def update_flow(workflow_id: str, statecode: int, clientdata: str) -> str:
             )
         else:
             deactivated = True
-    body = {"clientdata": clientdata, "description": "Code Apps から申請 ID を受け取り AI 判断を生成して ds_application に保存する。"}
+    body = {"clientdata": clientdata, "description": FLOW_DESCRIPTION}
     update_response = session.patch(f"{API}/workflows({workflow_id})", json=body)
     if not update_response.ok:
         debug_path = ROOT / "scripts" / f"{_safe_debug_name(AI_FLOW_NAME)}_debug.json"

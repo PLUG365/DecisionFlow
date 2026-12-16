@@ -25,18 +25,37 @@ function context(currentSystemUserId: string | null, stage: ApprovalAccessInput[
 
 describe("approval group access", () => {
   // 2026-12-14 decision: the applicant may reassign after submission as well.
+  // 2026-12-16 decision: AI decisions are read by the approval group (and admins) only,
+  // and run by the assigned decider only (docs/AI_DECISION_GROUP_ONLY.md).
   it.each([
-    ["owner", true, false],
-    ["guest", false, false],
-    ["peer", false, false],
-    ["lead", true, true],
-  ] as const)("G3/G7/G9 submitted application for %s", (actor, manager, assigned) => {
+    ["owner", true, false, false],
+    ["guest", false, false, false],
+    ["peer", false, false, true],
+    ["lead", true, true, true],
+  ] as const)("G3/G7/G9 submitted application for %s", (actor, manager, assigned, group) => {
     expect(getApprovalAccess(context(actor))).toEqual({
       canRead: true, canAskAi: true, canDraftComment: true,
       canPost: true, canMention: true, canAddResource: true,
       canEdit: false, canSubmit: false, canManageParticipants: manager,
-      canChangeDecider: manager, canRunAiCheck: manager, canDecide: assigned,
+      canChangeDecider: manager, canReadAi: group, canRunAi: assigned, canDecide: assigned,
     });
+  });
+
+  it("keeps AI decisions from applicants and participants outside the group", () => {
+    for (const stage of [Stage.Draft, Stage.Submitted, Stage.Decided]) {
+      for (const actor of ["owner", "guest"]) {
+        expect(getApprovalAccess(context(actor, stage))).toMatchObject({ canReadAi: false, canRunAi: false });
+      }
+      // A draft (including a sent-back one) is hidden from the group as well.
+      expect(getApprovalAccess(context("lead", stage)).canReadAi).toBe(stage !== Stage.Draft);
+    }
+    // An applicant who is also in the group reads them once submitted, but never runs them.
+    const memberApplicant = { ...context("owner"), approverIds: ["owner", "lead"] };
+    expect(getApprovalAccess(memberApplicant)).toMatchObject({ canReadAi: true, canRunAi: false });
+    // Leaving the group ends it.
+    expect(getApprovalAccess({ ...context("lead"), approverIds: [] })).toMatchObject({ canReadAi: false, canRunAi: false });
+    // Admins read them (trusted, 2026-12-15) but do not run them.
+    expect(getApprovalAccess({ ...context("admin", Stage.Draft), isAdmin: true })).toMatchObject({ canReadAi: true, canRunAi: false });
   });
 
   it("lets admins read every application without joining the discussion", () => {
@@ -89,7 +108,7 @@ describe("approval group access", () => {
     for (const actor of ["owner", "lead", "peer", "guest"]) {
       expect(getApprovalAccess(context(actor, Stage.Decided))).toMatchObject({
         canPost: true, canAddResource: true, canAskAi: true, canEdit: false,
-        canDecide: false, canChangeDecider: false, canRunAiCheck: false,
+        canDecide: false, canChangeDecider: false, canRunAi: false,
       });
     }
   });

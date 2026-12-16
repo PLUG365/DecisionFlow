@@ -12,7 +12,8 @@
 1. 実行者が systemuser として解決できる
 2. 本文が空でない
 3. 申請が存在する
-4. 実行者がその申請の関係者である（ds_participant / 判断者 / 作成者のいずれか）
+4. 申請が承認グループのものではない（グループの申請は拒否する。2026-12-16）
+5. 実行者がその申請の関係者である（ds_participant / 判断者 / 作成者のいずれか）
 """
 
 from __future__ import annotations
@@ -210,18 +211,28 @@ def build_post_application_message_clientdata() -> str:
         ),
     }
 
-    if os.getenv("DECISIONFLOW_APPROVAL_GROUPS") != "1":
-        return clientdata(workflow_definition(actions, triggers))
-
-    # Never use the flow owner's identity to post as a group member. The
-    # Dataverse write guard must independently check the authenticated caller.
+    # Approval-group applications are refused (2026-12-16 decision); members post from the
+    # app, where the approval plugin checks the real caller against the group.
     group = f"{_APPLICATION}?['_{PREFIX}_approvalgroupid_value']"
-    stage = f"@{_APPLICATION}?['{PREFIX}_stage']"
-    group_id = f"coalesce({group}, '00000000-0000-0000-0000-000000000000')"
-    app_params = actions["List_application"]["inputs"]["parameters"]
-    app_params["$select"] += f",_{PREFIX}_approvalgroupid_value,{PREFIX}_stage"
-    # Resolve only the signed-in Dataverse user. Actor hints from the topic
-    # cannot authorize an action on behalf of somebody else.
+    actions["List_application"]["inputs"]["parameters"]["$select"] += f",_{PREFIX}_approvalgroupid_value"
+    actions["Validate_legacy_application"] = {
+        "type": "If",
+        "runAfter": {"Validate_application_found": ["Succeeded"]},
+        "expression": {"equals": [f"@empty({group})", True]},
+        "actions": {},
+        "else": {
+            "actions": _stop(
+                "Return_forbidden_grouped_application",
+                "forbidden",
+                "承認グループの申請には、アシスタントから投稿できません。アプリの会話欄から投稿してください。",
+            )
+        },
+    }
+    actions["List_actor_participation"]["runAfter"] = {"Validate_legacy_application": ["Succeeded"]}
+
+    # Legacy applications keep the hardening the flow already had: resolve only the signed-in
+    # Dataverse user, require the topic's actor to be that user, and bind every later query
+    # to the validated application row. Actor hints alone never authorize a post.
     actions["List_current_user"]["inputs"]["parameters"]["$filter"] = (
         "isdisabled eq false and Microsoft.Dynamics.CRM.EqualUserId(PropertyName='systemuserid')"
     )
@@ -230,7 +241,6 @@ def build_post_application_message_clientdata() -> str:
         actions[gate_name]["expression"] = {
             "equals": [f"@length(outputs('{lookup}')?['body/value'])", 1]
         }
-    # The agent flow must not silently post using the connection owner's identity.
     caller = "first(body('List_current_user')?['value'])"
     equal_id = (
         f"@if(empty(triggerBody()?['actorAadObjectId']),"
@@ -243,7 +253,6 @@ def build_post_application_message_clientdata() -> str:
         {"equals": ["@empty(triggerBody()?['actorUpn'])", False]},
         {"equals": [equal_id, True]},
     ]}
-    # Bind all subsequent queries to the validated application row.
     app_id = f"{_APPLICATION}?['{PREFIX}_applicationid']"
     actions["Validate_application_found"]["expression"] = {"and": [
         actions["Validate_application_found"]["expression"],
@@ -262,38 +271,6 @@ def build_post_application_message_clientdata() -> str:
         "@concat('", "@concat('statecode eq 0 and "
     )
     actions["Create_message"]["inputs"]["retryPolicy"] = {"type": "none"}
-    actions["List_approval_groups"] = list_records_action(
-        f"{PREFIX}_approvalgroups",
-        # Deactivation stops intake only; existing members keep their role.
-        f"@concat('{PREFIX}_approvalgroupid eq ', {group_id})",
-        f"{PREFIX}_approvalgroupid,_{PREFIX}_deciderid_value",
-        {"List_actor_participation": ["Succeeded"]},
-    )
-    actions["List_approval_members"] = list_records_action(
-        f"{PREFIX}_approvalmembers",
-        f"@concat('statecode eq 0 and _{PREFIX}_approvalgroupid_value eq ', {group_id}, "
-        f"' and _{PREFIX}_userid_value eq ', {_ACTOR_ID})",
-        f"{PREFIX}_approvalmemberid",
-        {"List_approval_groups": ["Succeeded"]},
-    )
-    gate = actions["Validate_actor_is_participant"]
-    gate["runAfter"] = {"List_approval_members": ["Succeeded"]}
-    participant, assigned, creator = gate["expression"]["or"]
-    gate["expression"] = {"or": [
-        creator, participant,
-        {"and": [{"equals": [f"@empty({group})", True]}, assigned]},
-        {"and": [
-            {"or": [{"equals": [stage, value]} for value in (100000001, 100000004)]},
-            {"equals": ["@length(outputs('List_approval_groups')?['body/value'])", 1]},
-            {"or": [
-                {"greater": ["@length(outputs('List_approval_members')?['body/value'])", 0]},
-                {"equals": [
-                    f"@outputs('List_approval_groups')?['body/value']?[0]?['_{PREFIX}_deciderid_value']",
-                    f"@{_ACTOR_ID}",
-                ]},
-            ]},
-        ]},
-    ]}
     result = json.loads(clientdata(workflow_definition(actions, triggers)))
     for ref in result["properties"]["connectionReferences"].values():
         ref["runtimeSource"] = "invoker"

@@ -60,7 +60,10 @@ internal static class Test
         var contributor = new Policy(Policy.Submitted, false, true, false, false);
         Reject(() => contributor.Edit(Policy.Submitted, new[] { "ds_aiapplicationsummary" }));
         var assignedUser = new Policy(Policy.Submitted, false, false, true, true);
-        assignedUser.Edit(Policy.Submitted, new[] { "ds_aiapplicationsummary" });
+        // 2026-12-16 decision: AI results of grouped applications live only in ds_aidecision.
+        Reject(() => assignedUser.Edit(Policy.Submitted, new[] { "ds_aiapplicationsummary" }));
+        Reject(() => app.Edit(Policy.Draft, new[] { "ds_aidecisioncomment" }));
+        Reject(() => app.Edit(Policy.Draft, new[] { "ds_body", "ds_aidecisionbasis" }));
         assignedUser.Edit(Policy.Submitted, new[] { "ds_deciderid" });
         // 2026-12-14 decision: the applicant may also reassign after submission.
         var submittedOwner = new Policy(Policy.Submitted, true, false, false, false);
@@ -150,6 +153,28 @@ internal static class Test
             row["ds_decisionoptionid"] = Ref("ds_decisionoption", option);
             row["ds_applicationid"] = Ref("ds_application", app);
             row["ds_deciderid"] = Ref("systemuser", actor);
+            return Run("Create", row, actor);
+        }
+        Guid AiDecision(Guid app, Guid actor, string extra = null, object value = null)
+        {
+            var row = new Entity("ds_aidecision");
+            row["ds_name"] = "AI判断";
+            row["ds_applicationsummary"] = "要約";
+            row["ds_conversationsummary"] = "会話";
+            row["ds_decisionoptiontext"] = "承認";
+            row["ds_comment"] = "コメント";
+            row["ds_basis"] = "{}";
+            row["ds_inputfingerprint"] = "fingerprint";
+            row["ds_applicationid"] = Ref("ds_application", app);
+            if (extra != null) row[extra] = value;
+            return Run("Create", row, actor);
+        }
+        Guid Participate(Guid app, Guid user, Guid actor)
+        {
+            var row = new Entity("ds_participant");
+            row["ds_name"] = "関係者";
+            row["ds_applicationid"] = Ref("ds_application", app);
+            row["ds_userid"] = Ref("systemuser", user);
             return Run("Create", row, actor);
         }
         // A platform operation inside the cascade of deleting application appId.
@@ -255,11 +280,18 @@ internal static class Test
             orphanPost["ds_deciderid"] = Ref("systemuser", second);
             Reject(() => db.Hook("Update", orphanPost, author, author, 1, null, new ParameterCollection(), 40, app));
 
-            // Platform-stamped columns are ignored, client-chosen system values are not.
+            // 2026-12-16 decision: grouped applications never carry AI results in their own
+            // columns, which the applicant reads; those go to ds_aidecision for the group only.
             var ai = Patch("ds_application", app);
             ai["ds_aiapplicationsummary"] = "要約";
-            Run("Update", ai, lead);
-            Check(Row("ds_application", app).GetAttributeValue<string>("ds_aiapplicationsummary") == "要約");
+            Reject(() => Run("Update", ai, lead));
+            var ownAi = Patch("ds_application", app);
+            ownAi["ds_aidecisioncomment"] = "コメント";
+            Reject(() => Run("Update", ownAi, author));
+            Check(Row("ds_application", app).GetAttributeValue<string>("ds_aiapplicationsummary") == null);
+            Reject(() => Run("Create", Draft(lead, "ds_aidecisioncomment", "コメント"), author));
+
+            // Platform-stamped columns are ignored, client-chosen system values are not.
             var deactivate = Patch("ds_application", app);
             deactivate["statecode"] = new OptionSetValue(1);
             Reject(() => Run("Update", deactivate, author));
@@ -274,12 +306,7 @@ internal static class Test
             var aiTime = Patch("ds_application", app);
             aiTime["ds_aidecisioncomment"] = "コメント";
             aiTime["ds_aidecisionupdatedat"] = DateTime.UtcNow;
-            Run("Update", aiTime, lead);
-            Check(Row("ds_application", app).GetAttributeValue<string>("ds_aidecisioncomment") == "コメント");
-            var zoneAi = Patch("ds_application", app);
-            zoneAi["ds_aiapplicationsummary"] = "上書き";
-            zoneAi["timezoneruleversionnumber"] = 4;
-            Reject(() => Run("Update", zoneAi, lead));
+            Reject(() => Run("Update", aiTime, lead));
             var dated = Run("Create", Draft(lead, "ds_duedate", DateTime.UtcNow.AddDays(7)), author);
             Check(Row("ds_application", dated).Contains("ds_duedate"));
             var due = Patch("ds_application", dated);
@@ -431,6 +458,99 @@ internal static class Test
             Run("Delete", Patch("ds_participant", orphan), outsider);
             Check(db.Count("ds_participant") == 1);
 
+            // 2026-12-16 decision (docs/AI_DECISION_GROUP_ONLY.md): AI decisions draw on the
+            // group's past cases, so only the approval group reads them.
+            var reviewed = NewApplication(lead);
+            Reject(() => AiDecision(reviewed, author));
+            Reject(() => AiDecision(reviewed, lead));
+            Submit(reviewed);
+            Participate(reviewed, contributor, author);
+            Reject(() => AiDecision(reviewed, author));
+            Reject(() => AiDecision(reviewed, contributor));
+            Reject(() => AiDecision(reviewed, second));
+            Reject(() => AiDecision(reviewed, outsider));
+            Reject(() => AiDecision(reviewed, admin));
+            Reject(() => AiDecision(reviewed, lead, "ownerid", Ref("systemuser", author)));
+            Reject(() => AiDecision(reviewed, lead, "ds_body", "本文"));
+            Check(db.Children("ds_aidecision", "ds_applicationid", reviewed) == 0);
+            var insight = AiDecision(reviewed, lead);
+            // Owned by the group's owner, so the creator reads it only while in the team.
+            Check(Row("ds_approvalgroup", group).GetAttributeValue<EntityReference>("ownerid").Id == admin);
+            Check(Row("ds_aidecision", insight).GetAttributeValue<EntityReference>("ownerid").Id == admin);
+            Check(db.HasShare("ds_aidecision", insight, db.Team(group)));
+            Check(!db.HasShare("ds_aidecision", insight, author));
+            Check(!db.HasShare("ds_aidecision", insight, contributor));
+            Check(!db.HasShare("ds_aidecision", insight, lead));
+            // Results are never edited, re-parented or removed one by one.
+            var tamper = Patch("ds_aidecision", insight);
+            tamper["ds_comment"] = "改変";
+            Reject(() => Run("Update", tamper, lead));
+            var tamperAdmin = Patch("ds_aidecision", insight);
+            tamperAdmin["ds_comment"] = "改変";
+            Reject(() => Run("Update", tamperAdmin, admin));
+            var regroup = Patch("ds_aidecision", insight);
+            regroup["ds_applicationid"] = Ref("ds_application", app);
+            Reject(() => Run("Update", regroup, lead));
+            Reject(() => Run("Delete", Patch("ds_aidecision", insight), lead));
+            Reject(() => Run("Delete", Patch("ds_aidecision", insight), author));
+            Check(Row("ds_aidecision", insight).GetAttributeValue<string>("ds_comment") == "コメント");
+            // A participant added later reads the application, never the AI decision.
+            Participate(reviewed, outsider, author);
+            Check(db.HasShare("ds_application", reviewed, outsider));
+            Check(!db.HasShare("ds_aidecision", insight, outsider));
+            // The suggestion is not copied into the decision, which the applicant reads.
+            var leaking = new Entity("ds_decision");
+            leaking["ds_name"] = "判断";
+            leaking["ds_rationale"] = "理由";
+            leaking["ds_aisuggestionatdecision"] = "承認";
+            leaking["ds_decisionoptionid"] = Ref("ds_decisionoption", approve);
+            leaking["ds_applicationid"] = Ref("ds_application", reviewed);
+            leaking["ds_deciderid"] = Ref("systemuser", lead);
+            Reject(() => Run("Create", leaking, lead));
+            // Not even SYSTEM removes one while the application is submitted.
+            Reject(() => db.Send("Delete", Patch("ds_aidecision", insight), FakeDb.System, 2, null, null));
+            Check(db.Exists("ds_aidecision", insight));
+            // 2026-12-16 decision (audit): returning to Draft deletes the application's AI
+            // decisions, because the draft may move to another group whose team must never read
+            // this group's past cases, and the next submission gets a fresh one anyway.
+            Decide(reviewed, lead, sendBack);
+            Check(!db.Exists("ds_aidecision", insight));
+            Reject(() => AiDecision(reviewed, lead));
+            Submit(reviewed);
+            Check(db.Children("ds_aidecision", "ds_applicationid", reviewed) == 0);
+            var second2 = AiDecision(reviewed, lead);
+            Check(db.HasShare("ds_aidecision", second2, db.Team(group)));
+            // The applicant withdrawing it deletes it too.
+            var withdraw = Patch("ds_application", reviewed);
+            withdraw["ds_stage"] = new OptionSetValue(Policy.Draft);
+            withdraw["ds_submittedat"] = null;
+            Run("Update", withdraw, author);
+            Check(!db.Exists("ds_aidecision", second2));
+            // Moving the draft to another group and resubmitting shows that team nothing.
+            var g2 = new Entity("ds_approvalgroup");
+            g2["ds_name"] = "経理部";
+            g2["ds_deciderid"] = Ref("systemuser", outsider);
+            var otherGroup = Run("Create", g2, admin);
+            var regroupApp = Patch("ds_application", reviewed);
+            regroupApp["ds_approvalgroupid"] = Ref("ds_approvalgroup", otherGroup);
+            regroupApp["ds_deciderid"] = Ref("systemuser", outsider);
+            Run("Update", regroupApp, author);
+            Submit(reviewed);
+            Check(db.Children("ds_aidecision", "ds_applicationid", reviewed) == 0);
+            var third = AiDecision(reviewed, outsider);
+            Check(db.HasShare("ds_aidecision", third, db.Team(otherGroup)));
+            Check(!db.HasShare("ds_aidecision", third, db.Team(group)));
+            withdraw = Patch("ds_application", reviewed);
+            withdraw["ds_stage"] = new OptionSetValue(Policy.Draft);
+            withdraw["ds_submittedat"] = null;
+            Run("Update", withdraw, author);
+            Check(!db.Exists("ds_aidecision", third));
+            Run("Delete", Patch("ds_application", reviewed), author);
+            // Legacy applications get no AI decision rows at all.
+            var legacyAi = db.Seed("ds_application", "ds_name", "旧案件C");
+            Reject(() => AiDecision(legacyAi, outsider));
+            Reject(() => AiDecision(Guid.NewGuid(), lead));
+
             // A grouped decision still finalizes normally.
             Submit(app);
 
@@ -441,6 +561,7 @@ internal static class Test
             Reject(() => NewApplication(author));
             Decide(app, second, approve);
             Check(Row("ds_application", app).GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Decided);
+            Reject(() => AiDecision(app, second));
 
             // 2026-12-15 decision: the author deletes a grouped draft together with everything
             // under it, including a send-back decision and the delegation history.
@@ -542,6 +663,7 @@ internal static class Test
         static readonly HashSet<string> Registered = new HashSet<string> {
             "ds_approvalgroup", "ds_approvalmember", "ds_application", "ds_message", "ds_mention",
             "ds_participant", "ds_applicationresource", "ds_decision", "ds_decisioncard", "ds_delegationrequest",
+            "ds_aidecision",
         };
         readonly Dictionary<string, Dictionary<Guid, Entity>> rows = new Dictionary<string, Dictionary<Guid, Entity>>();
         readonly Dictionary<string, AccessRights> shares = new Dictionary<string, AccessRights>();
@@ -602,6 +724,7 @@ internal static class Test
             new[] { "ds_application", "ds_decisioncard", "ds_applicationid", "Cascade" },
             new[] { "ds_application", "ds_delegationrequest", "ds_applicationid", "Cascade" },
             new[] { "ds_application", "ds_delegationhistory", "ds_applicationid", "Cascade" },
+            new[] { "ds_application", "ds_aidecision", "ds_applicationid", "Cascade" },
             new[] { "ds_message", "ds_mention", "ds_messageid", "Cascade" },
             new[] { "ds_message", "ds_message", "ds_parentmessageid", "RemoveLink" },
             new[] { "ds_delegationrequest", "ds_delegationhistory", "ds_delegationrequestid", "RemoveLink" },

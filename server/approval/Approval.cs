@@ -43,7 +43,10 @@ namespace DecisionFlow
 
         internal void Edit(int next, IEnumerable<string> keys)
         {
-            if (keys.All(AI.Contains)) { Require(Manage && stage != Decided); return; }
+            // AI results of grouped applications go to ds_aidecision, which only the approval
+            // group reads; these columns are readable by the applicant (2026-12-16 decision).
+            Require(!keys.Any(AI.Contains));
+            if (!keys.Any()) { Require(Manage && stage != Decided); return; }
             if (stage == Draft && next == Draft) { Require(author && keys.All(Fields.Contains)); return; }
             if (stage == Submitted && next == Submitted) {
                 // The applicant may also reassign, so a departed assignee cannot strand it.
@@ -74,6 +77,7 @@ namespace DecisionFlow
         const string App = "ds_application", Group = "ds_approvalgroup", Member = "ds_approvalmember",
             Participant = "ds_participant", Message = "ds_message", Mention = "ds_mention",
             Resource = "ds_applicationresource", Decision = "ds_decision", Category = "ds_category",
+            AiDecision = "ds_aidecision",
             TeamId = "ds_accessteamid", Decider = "ds_deciderid", User = "ds_userid",
             LockColumn = "ds_accesslock", Snapshot = "ds_regulationsnapshot",
             Internal = "DecisionFlow.Internal", Saved = "DecisionFlow.Previous", Ran = "DecisionFlow.PreRan";
@@ -228,6 +232,16 @@ namespace DecisionFlow
                 deleting |= parent.MessageName == "Delete" && parent.PrimaryEntityName == App &&
                             parent.PrimaryEntityId == app.Id;
             return deleting && c.UserId == SystemUser();
+        }
+        // Deletes run as SYSTEM even for a client (observed 2026-12-15), so the caller is not
+        // proof. A client request is always at depth 1, and a draft holds AI decisions only
+        // while ToggleTeam removes them (it runs for a withdrawal and for a send-back decision).
+        // This relies on that invariant: rows are created only on a Submitted application
+        // (ValidateCreate requires Decide), so any nested delete that reaches a Draft one can
+        // only remove what is being cleared anyway.
+        bool ReturningToDraft(Entity app)
+        {
+            return c.Depth > 1 && Choice(app, "ds_stage") == Policy.Draft;
         }
         void SystemUpdate(Entity patch)
         {
@@ -396,7 +410,7 @@ namespace DecisionFlow
             int stage = Choice(next, "ds_stage");
             var keys = ClientKeys();
             policy.Edit(stage, keys);
-            if (keys.All(Policy.AI.Contains)) return;
+            if (!keys.Any()) return;
             bool transition = Choice(appBefore, "ds_stage") != stage;
             if (stage == Policy.Draft && transition) {
                 change["ds_submittedat"] = null;
@@ -455,7 +469,7 @@ namespace DecisionFlow
             const AccessRights read = AccessRights.ReadAccess | AccessRights.AppendToAccess;
             if (name == Participant || name == Resource) return read | AccessRights.DeleteAccess;
             if (name == App || name == Mention) return read | AccessRights.WriteAccess;
-            if (name == "ds_delegationhistory") return AccessRights.ReadAccess;
+            if (name == "ds_delegationhistory" || name == AiDecision) return AccessRights.ReadAccess;
             return read;
         }
 
@@ -477,10 +491,13 @@ namespace DecisionFlow
                 db.Execute(new ModifyAccessRequest { Target = target, PrincipalAccess = desired });
         }
 
-        void ShareTree(Entity app, EntityReference principal, bool grant)
+        // AI decisions follow the application for the group's team only, never for participants.
+        void ShareTree(Entity app, EntityReference principal, bool grant, bool team = false)
         {
             Share(app, principal, grant);
-            foreach (var name in new[] { Participant, Message, Resource, Decision }) {
+            var names = team ? new[] { Participant, Message, Resource, Decision, AiDecision }
+                             : new[] { Participant, Message, Resource, Decision };
+            foreach (var name in names) {
                 foreach (var child in Related(name, App + "id", app.Id)) {
                     // A decider's share on their own decision outlives their participation.
                     if (!grant && name == Decision && Id(child, Decider) == principal.Id) continue;
@@ -497,7 +514,12 @@ namespace DecisionFlow
             bool wasDraft = Choice(previous, "ds_stage") == Policy.Draft;
             bool isDraft = Choice(app, "ds_stage") == Policy.Draft;
             if (wasDraft != isDraft) {
-                ShareTree(app, group.GetAttributeValue<EntityReference>(TeamId), !isDraft);
+                // A draft may move to another group, whose team must never read this group's
+                // past cases; the next submission gets a fresh AI decision (2026-12-16, audit).
+                if (isDraft)
+                    foreach (var insight in Related(AiDecision, App + "id", app.Id))
+                        db.Delete(AiDecision, insight.Id);
+                ShareTree(app, group.GetAttributeValue<EntityReference>(TeamId), !isDraft, true);
                 if (isDraft)
                     foreach (var history in Related("ds_delegationhistory", App + "id", app.Id))
                         Share(history, group.GetAttributeValue<EntityReference>(TeamId), false);
@@ -515,6 +537,8 @@ namespace DecisionFlow
             // New rows need an existing parent, so nothing can be created unchecked and
             // attached to a grouped application later.
             if (create && before) Policy.Require(current != null);
+            // AI decisions exist for grouped applications only (2026-12-16 decision).
+            if (table == AiDecision && before && !delete) Policy.Require(Grouped(current));
             if (before && !create && !delete &&
                 (change.Contains(App + "id") || (table == Mention && change.Contains(Message + "id")))) {
                 // Re-parenting is legacy behaviour; it may never cross into or out of a group.
@@ -524,6 +548,12 @@ namespace DecisionFlow
             // Legacy applications and orphaned rows keep the pre-group behaviour.
             if (!Grouped(current)) return;
             if (before && Cascade(current)) return;
+            // Only this plugin removes AI decisions, inside the update that returns their
+            // application to Draft (2026-12-16 decision, see ToggleTeam).
+            if (table == AiDecision && delete) {
+                if (before) Policy.Require(ReturningToDraft(current));
+                return;
+            }
             // Copilot/Teams decision cards are not supported for grouped applications yet.
             Policy.Require(table != "ds_delegationrequest" && table != "ds_decisioncard");
             Entity message = table == Mention ? Get(Message, Id(row, Message + "id")) : null;
@@ -544,6 +574,20 @@ namespace DecisionFlow
                     ValidateCreate(row, app, group, policy, message);
                 }
                 c.SharedVariables[Saved] = row;
+                return;
+            }
+            if (!delete && table == AiDecision) {
+                // Group only: held by the group's owner and read through the team share, so
+                // neither the applicant nor a creator who later leaves the group keeps it.
+                var holder = group.GetAttributeValue<EntityReference>("ownerid");
+                Policy.Require(holder != null && holder.Id != Guid.Empty);
+                if (Id(row, "ownerid") != holder.Id) {
+                    var patch = new Entity(table, row.Id);
+                    patch["ownerid"] = holder;
+                    SystemUpdate(patch);
+                    row["ownerid"] = holder;
+                }
+                Share(row, group.GetAttributeValue<EntityReference>(TeamId), true);
                 return;
             }
             if (!delete) {
@@ -608,8 +652,14 @@ namespace DecisionFlow
                     row["ds_addedbyid"] = new EntityReference("systemuser", actor);
                     row["ds_role"] = new OptionSetValue(100000003);
                     break;
+                case AiDecision:
+                    Only("ds_name", "ds_applicationsummary", "ds_conversationsummary", "ds_decisionoptiontext",
+                         "ds_comment", "ds_basis", "ds_inputfingerprint", "ds_applicationid");
+                    Policy.Require(policy.Decide);
+                    break;
                 case Decision:
-                    Only("ds_name", "ds_rationale", "ds_decidedat", "ds_aisuggestionatdecision",
+                    // No AI suggestion here: the applicant reads decisions (2026-12-16 decision).
+                    Only("ds_name", "ds_rationale", "ds_decidedat",
                          "ds_decisionoptionid", "ds_applicationid", Decider);
                     Policy.Require(policy.Decide && Id(row, Decider) == actor && Id(app, "createdby") != actor &&
                         !String.IsNullOrWhiteSpace(row.GetAttributeValue<string>("ds_rationale")) &&

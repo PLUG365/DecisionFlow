@@ -16,10 +16,11 @@ Windows で .NET Framework のコンパイラと既存の CRM SDK CoreAssemblies
 | ds_application | Create / Update / Delete |
 | ds_message, ds_mention, ds_participant, ds_applicationresource, ds_decision, ds_decisioncard | Create / Update / Delete |
 | ds_delegationrequest | Create / Update / Delete |
+| ds_aidecision | Create / Update / Delete |
 
 実行者は InitiatingUserId で取得。代理人を示す入力列を信用しない。プラグイン内の行取得、アクセスチーム同期、所有権と共有の変更は SYSTEM で行う。内部の行ロック、所有権とステージ更新は、要求の tag で対象行を名指しし、かつ深さ2以上で UserId・InitiatingUserId とも SYSTEM の場合だけ内部として素通しする（tag は利用者も送れるが、SYSTEM にはなれない）。親の SharedVariables は子から見えないため使わない。PreOperation の Target に入るシステム列（作成者・更新者・日時）は利用者の指定として扱わない。作成時の所有者・状態は既定値（本人・本人の部署・有効）以外を拒否する。例外はトランザクションを中断する。管理者でも公開後のグループは削除できない。非アクティブ化は新規受付停止であり、既存の所属を解除する操作とは区別する。
 
-申請は下書きから作成する。提出時にカテゴリの規程本文を ds_regulationsnapshot に保存し、本人と明示した関係者に加えて承認グループのアクセスチームにも共有する。担当変更時は ds_delegationhistory に記録する。提出後に変更できるのは判断者だけで、起票者か、現在も所属している担当判断者が行える（変更先は現在の承認者に限る）。判断作成時に段階を同期反映する。「差し戻し」の選択肢名は既存の判定に合わせている。下書きに戻るときはグループ共有を外す。
+申請は下書きから作成する。提出時にカテゴリの規程本文を ds_regulationsnapshot に保存し、本人と明示した関係者に加えて承認グループのアクセスチームにも共有する。担当変更時は ds_delegationhistory に記録する。提出後に変更できるのは判断者だけで、起票者か、現在も所属している担当判断者が行える（変更先は現在の承認者に限る）。判断作成時に段階を同期反映する。「差し戻し」の選択肢名は既存の判定に合わせている。下書きに戻るときはグループ共有を外し、その申請の ds_aidecision（AI判断）を削除する。ds_aidecision は承認グループの所有者が持ち、アクセスチームにだけ共有する（関係者には共有しない）。作成できるのは担当の判断者だけで、更新と利用者による削除は拒否する（2026-12-16、`docs/AI_DECISION_GROUP_ONLY.md`）。
 
 ## 稼働前に人間が確認する事項
 

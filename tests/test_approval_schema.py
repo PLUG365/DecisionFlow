@@ -8,8 +8,8 @@ class ApprovalSchemaTest(unittest.TestCase):
         lookups = []
         extend_schema(tables, lookups, "ds")
         self.assertIn("ds_regulationsnapshot", [c["logical"] for c in tables[0]["columns"]])
-        self.assertEqual(len({(r["referencing"],r["lookup_attr"]) for r in lookups}), 6)
-        self.assertEqual(len(tables), 4)
+        self.assertEqual(len({(r["referencing"],r["lookup_attr"]) for r in lookups}), 7)
+        self.assertEqual(len(tables), 5)
 
     def test_scope(self):
         original = {"Read":"Global","Share":"Basic","Assign":"Basic","AppendTo":"Global"}

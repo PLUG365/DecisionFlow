@@ -502,7 +502,9 @@ def create_lookups() -> None:
                     "RequiredLevel": {"Value": l.get("required_level", "None")},
                 },
             }
-            if l.get("cascade_share"):
+            if l.get("cascade"):
+                body["CascadeConfiguration"] = dict(l["cascade"])
+            elif l.get("cascade_share"):
                 body["CascadeConfiguration"] = {
                     "Assign": "NoCascade",
                     "Delete": "RemoveLink",

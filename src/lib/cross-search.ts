@@ -93,12 +93,17 @@ export function searchDecisionFlow({
       kind: "application",
       applicationId: item.ds_applicationid,
       title: item.ds_name,
+      // 承認グループの申請は、申請自身の旧AI列を検索に使わない（2026-12-16）。
       content: [
         item.ds_body,
-        item.ds_aiapplicationsummary,
-        item.ds_aiconversationsummary,
-        item.ds_aidecisionoptiontext,
-        item.ds_aidecisioncomment,
+        ...(item._ds_approvalgroupid_value
+          ? []
+          : [
+              item.ds_aiapplicationsummary,
+              item.ds_aiconversationsummary,
+              item.ds_aidecisionoptiontext,
+              item.ds_aidecisioncomment,
+            ]),
       ]
         .filter(Boolean)
         .join(" "),

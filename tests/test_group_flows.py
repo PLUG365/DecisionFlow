@@ -10,8 +10,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT))
 
-import deploy_ai_decision as ai
-import deploy_agent_message_flow as chat
 import deploy_notification_flows as notice
 
 REFS = {notice.DATAVERSE_CONNECTOR: "ds_dataverse", notice.OUTLOOK_CONNECTOR: "ds_outlook"}
@@ -23,43 +21,9 @@ def actions(raw):
 
 @patch.dict(os.environ, {"DECISIONFLOW_APPROVAL_GROUPS": "1"})
 class GroupFlowTests(unittest.TestCase):
-    def test_shared_ai_uses_invoker_snapshot_and_no_other_applications(self):
-        raw = ai.build_ai_decision_flow_clientdata({ai.DATAVERSE_CONNECTOR: "ds_dv"}, "test")
-        flow = actions(raw)
-        self.assertNotIn("List_recent_decisions", raw)
-        self.assertNotIn("List_similar_applications", raw)
-        prompt = flow["Build_prompt_inputs"]["inputs"]
-        self.assertIn("ds_regulationsnapshot", prompt["categoryRegulation"])
-        self.assertIn("_ds_approvalgroupid_value", prompt["categoryRegulation"])
-        self.assertIn("100000000", prompt["categoryRegulation"])
-        self.assertIn("Validate_ai_actor", flow["List_category_regulation"]["runAfter"])
-        self.assertIn("_ds_deciderid_value", str(flow["Validate_ai_actor"]))
-        self.assertIn("_createdby_value", str(flow["Validate_ai_actor"]))
-        self.assertNotIn("outputs(", prompt["similarCases"])
-        refs = json.loads(raw)["properties"]["connectionReferences"]
-        self.assertEqual(refs[ai.DATAVERSE_CONNECTOR]["runtimeSource"], "invoker")
-        self.assertIn("Validate_unchanged", flow["Update_application_ai_decision"]["runAfter"])
-        self.assertIn("ds_regulationsnapshot", str(flow["Validate_unchanged"]))
-
-    def test_copilot_membership_checks_are_scoped_and_exclude_drafts(self):
-        raw = chat.build_post_application_message_clientdata()
-        flow = actions(raw)
-        for ref in json.loads(raw)["properties"]["connectionReferences"].values():
-            self.assertEqual(ref["runtimeSource"], "invoker")
-        self.assertIn("EqualUserId", str(flow["List_current_user"]))
-        self.assertIn("actorAadObjectId", str(flow["Validate_user_found"]))
-        self.assertIn("applicationId", str(flow["Validate_application_found"]["expression"]))
-        self.assertIn("statecode eq 0", str(flow["List_actor_participation"]))
-        gate = str(flow["Validate_actor_is_participant"]["expression"])
-        self.assertIn("List_approval_members", gate)
-        self.assertIn("List_approval_groups", gate)
-        self.assertIn("100000001", gate)
-        self.assertIn("100000004", gate)
-        self.assertNotIn("100000000", gate)
-        member_filter = flow["List_approval_members"]["inputs"]["parameters"]["$filter"]
-        for criterion in ("statecode eq 0", "_ds_approvalgroupid_value", "_ds_userid_value", "List_current_user"):
-            self.assertIn(criterion, member_filter)
-        self.assertIn("Validate_actor_is_participant", flow["Create_message"]["runAfter"])
+    # The AI flow and the agent post flow moved to tests/test_ai_decision_group_only.py
+    # (2026-12-16): the AI flow no longer reads rows, and agent posts to grouped
+    # applications are refused.
 
     def test_notification_revalidates_before_send_and_claims_once(self):
         with patch.object(notice, "ENABLE_TEAMS", True):

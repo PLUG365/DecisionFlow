@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -56,7 +56,7 @@ import {
   useIsApplicant,
   useIsDecider,
   useParticipants,
-  useRunAiPreCheck,
+  useGenerateAiDecision,
   useRequestApplicationDelegation,
   useResources,
   useSystemUsers,
@@ -68,7 +68,6 @@ import {
 } from "@/types/decisionflow";
 import {
   canDecideApplication,
-  canRefreshAiDecisionFromDecisionTab,
   canReassignApplication,
   DECISION_REFLECTION_POLL_MS,
   DECISION_REFLECTION_TIMEOUT_MS,
@@ -88,6 +87,7 @@ import {
   formatAiDecisionUpdatedAt,
   parseAiDecisionBasis,
 } from "@/lib/ai-decision";
+import { latestAiDecision, toAiDecisionView } from "@/lib/ai-decision-input";
 import {
   buildApplicationTimeline,
   summarizeApplicationTimeline,
@@ -220,7 +220,7 @@ export default function ApplicationDetailPage() {
   const queryClient = useQueryClient();
   const addParticipant = useAddParticipantWithMention();
   const deleteParticipant = useDeleteParticipant();
-  const runAiPreCheck = useRunAiPreCheck();
+  const generateAi = useGenerateAiDecision();
   const requestDelegation = useRequestApplicationDelegation();
   const [messageBody, setMessageBody] = useState("");
   const [mentionTargetUserId, setMentionTargetUserId] = useState("");
@@ -545,6 +545,31 @@ export default function ApplicationDetailPage() {
     queryClient,
   ]);
 
+  /**
+   * 担当の決裁者が、AI判断のない提出済みの申請を開いたときに1回だけ自動で作る。
+   * 以前の「提出直後に1回」と回数は同じ（2026-12-16、docs/AI_DECISION_GROUP_ONLY.md）。
+   * 失敗しても再試行はしない。ボタンから実行し直せる。
+   */
+  const autoAiRunFor = useRef<string | null>(null);
+  const autoRunAi = Boolean(groupId && access?.canRunAi);
+  const generateAiMutate = generateAi.mutate;
+  useEffect(() => {
+    if (!id || !flowData || !autoRunAi || autoAiRunFor.current === id) return;
+    // 読めない（null）ときは作らない。作っても見えず、開くたびに作り直してしまうため。
+    if (!Array.isArray(flowData.aiDecisions)) return;
+    if (latestAiDecision(flowData.aiDecisions, id)) return;
+    autoAiRunFor.current = id;
+    generateAiMutate(id, {
+      onError: (error) =>
+        toast.error(
+          getOperationErrorMessage(
+            error,
+            "AI判断を自動で作れませんでした。「AI判断更新」から実行し直せます。",
+          ),
+        ),
+    });
+  }, [id, flowData, autoRunAi, generateAiMutate, toast]);
+
   if (isApplicationLoading || (groupId && isIdentityLoading)) {
     return (
       <div className="flex min-h-[400px] items-center justify-center">
@@ -611,15 +636,22 @@ export default function ApplicationDetailPage() {
   const participantDeleteWaitState = getParticipantDeleteWaitState(
     deleteParticipant.isPending,
   );
-  const aiCheckWaitState = getAiCheckWaitState(runAiPreCheck.isPending);
+  const aiCheckWaitState = getAiCheckWaitState(generateAi.isPending);
   const decisionReflectionWaitState = getDecisionReflectionWaitState(
     createDecision.isPending || !!decisionReflection,
   );
-  const aiDecisionBasis = parseAiDecisionBasis(application.ds_aidecisionbasis);
+  // AI判断は承認グループ専用（2026-12-16、docs/AI_DECISION_GROUP_ONLY.md）。
+  // グループの申請は ds_aidecision の行だけを使い、申請自身の旧AI列は見せない。
+  // 旧方式の申請は、保存済みの結果を表示するだけで、新しく実行しない。
+  const aiRecord = latestAiDecision(flowData?.aiDecisions ?? [], id);
+  const aiView = toAiDecisionView(aiRecord, application);
+  const aiDecisionBasis = parseAiDecisionBasis(aiView?.basis);
+  const showAiCard = groupId ? Boolean(access?.canReadAi) : Boolean(aiView);
+  const canRunAi = Boolean(groupId && access?.canRunAi);
 
   const handleGenerateAiDecision = () => {
-    if (!id || access?.canRunAiCheck === false) return;
-    runAiPreCheck.mutate(id, {
+    if (!id || !canRunAi || generateAi.isPending) return;
+    generateAi.mutate(id, {
       onSuccess: () => toast.success("AI判断を更新しました"),
       onError: (error) =>
         toast.error(
@@ -703,8 +735,10 @@ export default function ApplicationDetailPage() {
         ds_rationale: rationale.trim(),
         // 判断時点の AI 推奨を控える。application 側は再生成で上書きされるため、
         // ここで残さないと「AI 推奨と実判断が一致したか」を後から測れない。
-        ds_aisuggestionatdecision:
-          application.ds_aidecisionoptiontext?.trim() || undefined,
+        // グループの申請では控えない（判断は申請者も読むため。2026-12-16）。
+        ds_aisuggestionatdecision: groupId
+          ? undefined
+          : application.ds_aidecisionoptiontext?.trim() || undefined,
         _ds_applicationid_value: id,
         _ds_deciderid_value: application._ds_deciderid_value,
         _ds_decisionoptionid_value: decisionOptionId,
@@ -1625,30 +1659,29 @@ export default function ApplicationDetailPage() {
               )}
             </div>
 
-            <Card className="min-w-0">
+            {showAiCard && <Card className="min-w-0">
               <CardHeader className="space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <CardTitle className="text-base">AI判断</CardTitle>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={handleGenerateAiDecision}
-                    disabled={
-                      access?.canRunAiCheck === false || !canRefreshAiDecisionFromDecisionTab(
-                        stage,
-                        runAiPreCheck.isPending,
-                      )
-                    }
-                  >
-                    <Sparkles className="mr-2 h-4 w-4" aria-hidden="true" />
-                    AI判断更新
-                  </Button>
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  更新日時:{" "}
-                  {formatAiDecisionUpdatedAt(
-                    application.ds_aidecisionupdatedat,
+                  {canRunAi && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleGenerateAiDecision}
+                      disabled={generateAi.isPending}
+                    >
+                      <Sparkles className="mr-2 h-4 w-4" aria-hidden="true" />
+                      AI判断更新
+                    </Button>
                   )}
+                </div>
+                {groupId && (
+                  <p className="text-xs text-muted-foreground">
+                    承認グループと管理者だけが見られます。申請者には表示されません。
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  更新日時: {formatAiDecisionUpdatedAt(aiView?.updatedAt)}
                 </p>
                 {aiDecisionBasis.regulationContext && (
                   <p className="text-xs text-muted-foreground">
@@ -1665,22 +1698,22 @@ export default function ApplicationDetailPage() {
                 <div className="space-y-1">
                   <p className="font-medium">申請概要</p>
                   <p className="whitespace-pre-wrap text-muted-foreground">
-                    {application.ds_aiapplicationsummary ||
+                    {aiView?.applicationSummary ||
                       "まだ生成されていません。"}
                   </p>
                 </div>
                 <div className="space-y-1">
                   <p className="font-medium">会話概要</p>
                   <p className="whitespace-pre-wrap text-muted-foreground">
-                    {application.ds_aiconversationsummary ||
+                    {aiView?.conversationSummary ||
                       "まだ生成されていません。"}
                   </p>
                 </div>
                 <div className="space-y-1">
                   <p className="font-medium">推奨判断</p>
-                  {application.ds_aidecisionoptiontext ? (
+                  {aiView?.optionText ? (
                     <Badge variant="outline">
-                      {application.ds_aidecisionoptiontext}
+                      {aiView.optionText}
                     </Badge>
                   ) : (
                     <p className="text-muted-foreground">未生成</p>
@@ -1689,7 +1722,7 @@ export default function ApplicationDetailPage() {
                 <div className="space-y-1">
                   <p className="font-medium">コメント</p>
                   <p className="whitespace-pre-wrap text-muted-foreground">
-                    {application.ds_aidecisioncomment ||
+                    {aiView?.comment ||
                       "まだ生成されていません。"}
                   </p>
                 </div>
@@ -1732,7 +1765,7 @@ export default function ApplicationDetailPage() {
                   )}
                 </div>
               </CardContent>
-            </Card>
+            </Card>}
           </div>
         </TabsContent>
       </Tabs>

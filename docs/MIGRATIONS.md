@@ -1,6 +1,33 @@
 # DecisionFlow Migrations
 
-> 最終更新: 2026-12-15
+> 最終更新: 2026-12-16
+
+## 2026-12-16 AI判断テーブル `ds_aidecision`（承認グループ専用）
+
+### 背景（AI判断）
+
+AI判断は同じ承認グループの過去案件を材料にするため、申請者も読める `ds_application` の `ds_ai*` 列には置けない。グループのチームにだけ共有する別テーブルへ移した（`docs/AI_DECISION_GROUP_ONLY.md`）。
+
+### 対象（AI判断）
+
+- 新テーブル `ds_aidecision`（列: `ds_applicationsummary` / `ds_conversationsummary` / `ds_comment` / `ds_basis` は Memo、`ds_decisionoptiontext` String(200)、`ds_inputfingerprint` String(100)）
+- 関連 `ds_aidecision_ds_application`（削除だけ Cascade。共有・共有解除・割り当て・親の変更は NoCascade）
+- ロール: `ds_Applicant` は権限なし、`ds_Decider` は Create / Read / Append（Basic）、`ds_Admin` は全権
+- 承認プラグインのステップ6件（`ds_aidecision` の Create / Update / Delete × Pre / Post）。合計66件
+- フロー `Application_GenerateAiDecision`（AIだけを呼ぶ形）と `post_application_message`（グループの申請を拒否）
+
+### 実行手順（AI判断）
+
+1. グループ付きの申請に残っている `ds_ai*` 列の値を、新しいプラグインを入れる前に消す（入れた後は書き込みが拒否される）。
+2. `DECISIONFLOW_APPROVAL_GROUPS=1` で `py scripts/setup_dataverse.py --schema-only`（日本語の環境では `DATAVERSE_LANGUAGE_CODE=1041`。1033 のままだと列の作成で 0x80044195 になる）。
+3. `DECISIONFLOW_APPROVAL_GROUPS=1` で `py scripts/setup_security_roles.py`。
+4. プラグインのアセンブリを更新し、`ds_aidecision` のステップ6件を登録する（ソリューション `DecisionSupport` に含める）。
+5. `py scripts/deploy_ai_decision.py` と `py scripts/deploy_agent_message_flow.py`。
+6. アプリのデータソースに `ds_aidecision` を追加して配信する（`npx power-apps add-data-source --api-id dataverse --resource-name ds_aidecision`）。
+
+### 検証（AI判断）
+
+DevTest（2026-12-16）: 関連の連鎖設定、ロールの権限、ステップ66件すべて有効、DLL の読み戻し一致を確認。試験ユーザー本人のサインインで、作成できるのが担当の判断者だけであること、チームにだけ共有され申請者が読めないこと、作った人に個別の共有が残らないこと、差し戻し・取り下げで削除されること、直接の更新・削除が拒否されることを確認。
 
 ## 2026-12-15 申請削除時の子レコード Cascade Delete（承認グループ向け・未適用）
 

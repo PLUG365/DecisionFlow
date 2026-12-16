@@ -83,6 +83,7 @@ export type BuildApplicationTimelineInput = {
     | "ds_aidecisionupdatedat"
     | "ds_aidecisionoptiontext"
     | "_createdby_value"
+    | "_ds_approvalgroupid_value"
   >;
   messages: Pick<
     Message,
@@ -185,7 +186,10 @@ export function buildApplicationTimeline({
     });
   }
 
-  const aiUpdatedAt = parseTimestamp(application.ds_aidecisionupdatedat);
+  // 承認グループの申請は、申請自身の旧AI列を使わない（申請者も読むため。2026-12-16）。
+  const aiUpdatedAt = application._ds_approvalgroupid_value
+    ? null
+    : parseTimestamp(application.ds_aidecisionupdatedat);
   if (aiUpdatedAt !== null) {
     events.push({
       id: `ai:${application.ds_applicationid}`,

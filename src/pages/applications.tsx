@@ -2,7 +2,7 @@ import { GroupPicker } from "@/components/group-picker";
 import { eligiblePatterns, validateRoute } from "@/lib/approval-groups";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Info, Pencil, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import { Info, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import { FormColumns, FormModal, FormSection } from "@/components/form-modal";
 import { ListTable, type TableColumn } from "@/components/list-table";
@@ -33,9 +33,7 @@ import {
   useDecisionOptions,
   useDecisions,
   useConfirmFinalSubmit,
-  useKeepDraftAfterAiCheck,
-  useRunAiPreCheck,
-  useSaveDraftForAiCheck,
+  useSaveDraft,
   useSystemUsers,
   useUpdateApplication,
 } from "@/hooks/use-decisionflow";
@@ -46,10 +44,7 @@ import {
   buildApplicationListRow,
   filterApplicationsByScope,
   type ApplicationListScope,
-  getAiCheckWaitState,
-  getAiResultDialogConfig,
   getApplicationBodyPlaceholder,
-  getApplicationDecisionDetailPath,
   getSelectedCategoryRegulationInfo,
   buildLatestDecisionOptionNameLookup,
   normalizeApplicationStage,
@@ -72,12 +67,6 @@ import { getOperationErrorMessage } from "@/lib/operation-error";
 import { useNotification } from "@/hooks/use-notification";
 
 type ApplicationRow = Application & Record<string, unknown>;
-type AiResultDialogState = {
-  recommendation?: string;
-  applicationId: string;
-  description: string;
-  mode: "draft" | "submit";
-};
 
 export default function ApplicationsPage() {
   const toast = useNotification();
@@ -92,10 +81,8 @@ export default function ApplicationsPage() {
   const createApplication = useCreateApplication();
   const updateApplication = useUpdateApplication();
   const deleteApplication = useDeleteApplication();
-  const saveDraftForAiCheck = useSaveDraftForAiCheck();
-  const runAiPreCheck = useRunAiPreCheck();
+  const saveDraft = useSaveDraft();
   const confirmFinalSubmit = useConfirmFinalSubmit();
-  const keepDraftAfterAiCheck = useKeepDraftAfterAiCheck();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingApplication, setEditingApplication] =
     useState<Application | null>(null);
@@ -115,8 +102,6 @@ export default function ApplicationsPage() {
   const [formStage, setFormStage] = useState<ApplicationStageValue>(
     ApplicationStage.Draft,
   );
-  const [aiResultDialog, setAiResultDialog] =
-    useState<AiResultDialogState | null>(null);
   const [isRegulationDialogOpen, setIsRegulationDialogOpen] = useState(false);
 
   const categoryMap = useMemo(() => {
@@ -321,9 +306,6 @@ export default function ApplicationsPage() {
     applicationBodyPlaceholder,
     applicationTemplate,
   );
-  const aiResultDialogConfig = aiResultDialog
-    ? getAiResultDialogConfig(aiResultDialog.mode)
-    : null;
   const formAuthorId = editingApplication?._createdby_value ?? systemUserId;
   const userOptions = (groupForm
     ? users.filter(u => group?.approverIds.includes(u.systemuserid) && u.systemuserid !== formAuthorId)
@@ -403,50 +385,6 @@ export default function ApplicationsPage() {
     return true;
   };
 
-  const handleDraftAiPreCheck = () => {
-    if (!validateForm(ApplicationStage.Draft)) return;
-    saveDraftForAiCheck.mutate(
-      {
-        id: editingApplication?.ds_applicationid,
-        ...buildFormPayload(ApplicationStage.Draft),
-      },
-      {
-        onSuccess: (savedApplication) => {
-          setEditingApplication(savedApplication);
-          setFormStage(ApplicationStage.Draft);
-          runAiPreCheck.mutate(savedApplication.ds_applicationid, {
-            onSuccess: (applicationWithAi) => {
-              setAiResultDialog({
-                applicationId: savedApplication.ds_applicationid,
-                mode: "draft",
-                recommendation: applicationWithAi.ds_aidecisionoptiontext?.trim(),
-                description:
-                  applicationWithAi.ds_aidecisioncomment ||
-                  applicationWithAi.ds_aiapplicationsummary ||
-                  "AI判断結果を確認しました。",
-              });
-              setIsFormOpen(false);
-            },
-            onError: (error) =>
-              toast.error(
-                getOperationErrorMessage(
-                  error,
-                  "AI事前確認に失敗しました。下書きのまま再試行できます。",
-                ),
-              ),
-          });
-        },
-        onError: (error) =>
-          toast.error(
-            getOperationErrorMessage(
-              error,
-              "AI事前確認用の下書き保存に失敗しました。",
-            ),
-          ),
-      },
-    );
-  };
-
   const handleSave = () => {
     if (
       editingApplication &&
@@ -463,29 +401,24 @@ export default function ApplicationsPage() {
     const payload = buildFormPayload(formStage);
 
     if (formStage === ApplicationStage.Submitted) {
-      saveDraftForAiCheck.mutate(
+      // 2026-12-16: no AI on submission. AI decisions are for the approval group only
+      // (docs/AI_DECISION_GROUP_ONLY.md); the assigned decider runs them after submission.
+      saveDraft.mutate(
         { id: editingApplication?.ds_applicationid, ...payload },
         {
           onSuccess: (savedApplication) => {
             setEditingApplication(savedApplication);
-            runAiPreCheck.mutate(savedApplication.ds_applicationid, {
-              onSuccess: (applicationWithAi) => {
-                setAiResultDialog({
-                  applicationId: savedApplication.ds_applicationid,
-                  mode: "submit",
-                  recommendation: applicationWithAi.ds_aidecisionoptiontext?.trim(),
-                  description:
-                    applicationWithAi.ds_aidecisioncomment ||
-                    applicationWithAi.ds_aiapplicationsummary ||
-                    "AI判断結果を確認しました。",
-                });
+            confirmFinalSubmit.mutate(savedApplication.ds_applicationid, {
+              onSuccess: () => {
+                toast.success("申請を提出しました");
                 setIsFormOpen(false);
+                resetForm();
               },
               onError: (error) =>
                 toast.error(
                   getOperationErrorMessage(
                     error,
-                    "AI判断の取得に失敗しました。申請は下書きのままです。",
+                    "提出に失敗しました。申請は下書きとして保存されています。",
                   ),
                 ),
             });
@@ -570,62 +503,11 @@ export default function ApplicationsPage() {
     });
   };
 
-  const handleConfirmFinalSubmit = () => {
-    if (!aiResultDialog) return;
-    confirmFinalSubmit.mutate(aiResultDialog.applicationId, {
-      onSuccess: () => {
-        toast.success("申請を提出しました");
-        setAiResultDialog(null);
-        resetForm();
-      },
-      onError: (error) =>
-        toast.error(getOperationErrorMessage(error, "本提出に失敗しました。")),
-    });
-  };
-
-  const handleKeepDraftAfterAiCheck = () => {
-    if (!aiResultDialog) return;
-    keepDraftAfterAiCheck.mutate(aiResultDialog.applicationId, {
-      onSuccess: () => {
-        toast.success("申請を下書きのまま保持しました");
-        setAiResultDialog(null);
-        resetForm();
-      },
-      onError: (error) =>
-        toast.error(
-          getOperationErrorMessage(
-            error,
-            "下書き維持の保存に失敗しました。",
-          ),
-        ),
-    });
-  };
-
-  const handleCloseDraftAiResult = () => {
-    setAiResultDialog(null);
-    resetForm();
-  };
-
-  const handleOpenAiResultDetail = () => {
-    const detailPath = getApplicationDecisionDetailPath(
-      aiResultDialog?.applicationId,
-    );
-    if (!detailPath) return;
-    setAiResultDialog(null);
-    resetForm();
-    navigate(detailPath);
-  };
-
   const isSaving =
     createApplication.isPending ||
     updateApplication.isPending ||
-    saveDraftForAiCheck.isPending ||
-    runAiPreCheck.isPending ||
-    confirmFinalSubmit.isPending ||
-    keepDraftAfterAiCheck.isPending;
-  const aiCheckWaitState = getAiCheckWaitState(
-    saveDraftForAiCheck.isPending || runAiPreCheck.isPending,
-  );
+    saveDraft.isPending ||
+    confirmFinalSubmit.isPending;
 
   return (
     <div className="space-y-6">
@@ -699,10 +581,9 @@ export default function ApplicationsPage() {
           if (!open) resetForm();
         }}
         title={editingApplication ? "申請を編集" : "申請を作成"}
-        waitState={aiCheckWaitState}
         maxWidth="3xl"
         onSave={handleSave}
-        saveLabel={formStage === ApplicationStage.Submitted ? "AI判断を確認" : "下書き保存"}
+        saveLabel={formStage === ApplicationStage.Submitted ? "提出" : "下書き保存"}
         isSaving={isSaving}
       >
         <div className="space-y-6 [&_.astryx-selector]:min-h-12 [&_.astryx-selector_button]:text-[16px]! [&_.astryx-selector_span]:text-[16px]!">
@@ -853,22 +734,6 @@ export default function ApplicationsPage() {
             </div>
           </FormSection>
 
-          <div className="flex flex-col gap-2 rounded-md border bg-muted/20 p-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-muted-foreground">
-              {formStage === ApplicationStage.Submitted
-                ? "AI判断を確認した後に、本提出するか選べます。"
-                : "下書きを保存して、AIに申請内容を確認してもらえます。"}
-            </p>
-            {formStage !== ApplicationStage.Submitted && <Button
-              type="button"
-              variant="outline"
-              onClick={handleDraftAiPreCheck}
-              disabled={isSaving}
-            >
-              <Sparkles className="mr-1.5 h-4 w-4" aria-hidden="true" />
-              AI事前確認
-            </Button>}
-          </div>
         </div>
       </FormModal>
 
@@ -894,64 +759,6 @@ export default function ApplicationsPage() {
             >
               閉じる
             </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={Boolean(aiResultDialog)}
-        onOpenChange={(open) => {
-          if (!open && aiResultDialog?.mode === "draft") {
-            handleCloseDraftAiResult();
-          }
-        }}
-      >
-        <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto" showCloseButton={aiResultDialog?.mode !== "submit"}>
-          <DialogHeader>
-            <DialogTitle>{aiResultDialogConfig?.title}</DialogTitle>
-            <DialogDescription>
-              {aiResultDialog?.mode === "submit" ? "まだ提出されていません。内容を確認して本提出してください。" : "下書きに結果を保存しました。"}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3 rounded-lg border bg-muted/20 p-4">
-            <div className="flex flex-wrap items-center gap-3 font-semibold">
-              <Sparkles className="size-5 text-primary" aria-hidden="true" />
-              AIの推奨判断
-              <span className="rounded-md bg-primary/10 px-3 py-1 text-primary">{aiResultDialog?.recommendation || "推奨なし"}</span>
-            </div>
-            <p className="whitespace-pre-wrap break-words leading-7">{aiResultDialog?.description}</p>
-          </div>
-          <DialogFooter className="gap-2 sm:justify-between [&_button]:min-h-11">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleOpenAiResultDetail}
-            >
-              根拠・リスクを見る
-            </Button>
-            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              {aiResultDialogConfig?.showKeepDraft && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handleKeepDraftAfterAiCheck}
-                  disabled={isSaving}
-                >
-                  下書き維持
-                </Button>
-              )}
-              <Button
-                type="button"
-                onClick={
-                  aiResultDialogConfig?.showFinalSubmit
-                    ? handleConfirmFinalSubmit
-                    : handleCloseDraftAiResult
-                }
-                disabled={isSaving}
-              >
-                {aiResultDialogConfig?.primaryLabel}
-              </Button>
-            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>

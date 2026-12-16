@@ -16,6 +16,15 @@ import { Participant_PreDelete_RevokeAccessService } from "@/generated/services/
 import { Application_GenerateAiDecisionService } from "@/services/application-generate-ai-decision-service";
 import { SystemusersService } from "@/generated/services/SystemusersService";
 import { isIgnorableParticipantRevokeFailure } from "@/lib/decisionflow-utils";
+import {
+  buildAiDecisionBasis,
+  buildPromptInputs,
+  computeInputFingerprint,
+  parseAiFlowResult,
+  selectSimilarCases,
+  SIMILAR_CASE_LIMIT,
+} from "@/lib/ai-decision-input";
+import { createAiDecision, listAiDecisions } from "./ai-decisions-service";
 import { isPermissionDeniedError } from "@/lib/operation-error";
 import {
   DEFAULT_CATEGORIES,
@@ -26,6 +35,7 @@ import {
   ApplicationStage,
   MessageKind,
   ParticipantRole,
+  type AiDecisionRecord,
   type Application,
   type ApplicationStageValue,
   type ApplicationResource,
@@ -55,6 +65,8 @@ const DELEGATION_PROCESSED = 100000001;
 const DELEGATION_REJECTED = 100000002;
 const DELEGATION_POLL_ATTEMPTS = 30;
 const DELEGATION_POLL_INTERVAL_MS = 1000;
+
+const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const delay = (milliseconds: number) =>
   new Promise<void>((resolve) => globalThis.setTimeout(resolve, milliseconds));
@@ -113,6 +125,7 @@ export const DataverseService = {
       users,
       deciders,
       delegationHistories,
+      aiDecisions,
     ] = await Promise.all([
       this.getApplications(),
       this.getMessages(),
@@ -123,6 +136,7 @@ export const DataverseService = {
       this.getSystemUsers(),
       this.getDeciders(),
       this.getDelegationHistories(),
+      listAiDecisions(),
     ]);
 
     const approvalGroups = await (await import("./approval-groups-service")).listGroups();
@@ -139,6 +153,7 @@ export const DataverseService = {
       users,
       deciders,
       delegationHistories,
+      aiDecisions,
     };
   },
 
@@ -572,12 +587,8 @@ export const DataverseService = {
           ds_stage: changes.ds_stage,
           ds_duedate: changes.ds_duedate,
           ds_submittedat: changes.ds_submittedat,
-          ds_aiapplicationsummary: changes.ds_aiapplicationsummary,
-          ds_aiconversationsummary: changes.ds_aiconversationsummary,
-          ds_aidecisionoptiontext: changes.ds_aidecisionoptiontext,
-          ds_aidecisioncomment: changes.ds_aidecisioncomment,
-          ds_aidecisionbasis: changes.ds_aidecisionbasis,
-          ds_aidecisionupdatedat: changes.ds_aidecisionupdatedat,
+          // AI columns are never written from the app (2026-12-16): grouped applications keep
+          // AI results in ds_aidecision for the group only, legacy ones keep what they have.
           "ds_categoryid@odata.bind": bind(
             "ds_categories",
             changes._ds_categoryid_value,
@@ -651,7 +662,7 @@ export const DataverseService = {
     };
   },
 
-  async saveDraftForAiCheck(
+  async saveDraft(
     payload: CreateApplication & { id?: string },
   ): Promise<Application> {
     const draftPayload = {
@@ -665,14 +676,6 @@ export const DataverseService = {
     return this.createApplication(draftPayload);
   },
 
-  async runAiPreCheck(applicationId: string) {
-    await this.generateAiDecision(applicationId);
-    return requireData(
-      await Ds_applicationsService.get(applicationId),
-      "getApplicationAfterAiPreCheck",
-    ) as Application;
-  },
-
   async confirmFinalSubmit(applicationId: string) {
     return this.updateApplication({
       id: applicationId,
@@ -681,31 +684,98 @@ export const DataverseService = {
     });
   },
 
-  async keepDraftAfterAiCheck(applicationId: string) {
-    return this.updateApplication({
-      id: applicationId,
-      ds_stage: ApplicationStage.Draft,
-      ds_submittedat: null,
-    });
-  },
-
-  async refreshSubmittedAiDecision(applicationId: string) {
-    return this.runAiPreCheck(applicationId);
-  },
-
   async deleteApplication(applicationId: string) {
     await Ds_applicationsService.delete(applicationId);
   },
 
-  async generateAiDecision(applicationId: string) {
-    const result = requireData(
-      await Application_GenerateAiDecisionService.Run({ text: applicationId }),
+  /**
+   * AI判断（承認グループ専用、2026-12-16。docs/AI_DECISION_GROUP_ONLY.md）。
+   * 材料はすべて**操作している本人の権限で**読む。読めない案件は Dataverse が返さないので
+   * AI にも渡らない。フローは AI を呼んで結果を返すだけで、保存もここで本人として行う。
+   * 作れるのは担当の決裁者だけで、その判定はプラグインが保存時に行う。
+   */
+  async generateAiDecision(applicationId: string): Promise<AiDecisionRecord> {
+    if (!GUID_PATTERN.test(applicationId)) throw new Error("申請を特定できませんでした。");
+    const application = requireData(
+      await Ds_applicationsService.get(applicationId),
+      "getApplicationForAi",
+    ) as Application;
+    const group = application._ds_approvalgroupid_value;
+    if (!group || !GUID_PATTERN.test(group) || application.ds_stage !== ApplicationStage.Submitted) {
+      throw new Error("AI判断は、提出済みの承認グループの申請でだけ実行できます。");
+    }
+    const [messages, resources, decisionOptions, pastApplications] = await Promise.all([
+      this.getMessages(applicationId),
+      this.getResources(applicationId),
+      this.getDecisionOptions(),
+      this.getPastGroupApplications(group, applicationId),
+    ]);
+    const pastDecisions = await this.getDecisionsFor(pastApplications.map((a) => a.ds_applicationid));
+    const similarCases = selectSimilarCases({
+      target: application,
+      applications: pastApplications,
+      decisions: pastDecisions,
+      decisionOptions,
+    });
+    const fingerprint = await computeInputFingerprint(application);
+    const inputs = buildPromptInputs({ application, messages, resources, decisionOptions, similarCases });
+
+    const response = requireData(
+      await Application_GenerateAiDecisionService.Run({ text: JSON.stringify(inputs) }),
       "generateAiDecision",
     );
-    if (result.ok !== "true") {
-      throw new Error(result.message || "generateAiDecision failed");
+    if (response.ok !== "true") throw new Error("AI判断の生成に失敗しました。");
+    const result = parseAiFlowResult(response.message);
+
+    // 書く前に読み直す。材料が変わっていたら、古い材料の結果は残さない。
+    const current = requireData(
+      await Ds_applicationsService.get(applicationId),
+      "getApplicationAfterAi",
+    ) as Application;
+    if (
+      current.ds_stage !== ApplicationStage.Submitted ||
+      (await computeInputFingerprint(current)) !== fingerprint
+    ) {
+      throw new Error("AI判断の実行中に申請が変わったため、結果を保存しませんでした。もう一度実行してください。");
     }
-    return result;
+    return createAiDecision({
+      applicationId,
+      ds_name: `${application.ds_name} - AI判断`.slice(0, 100),
+      ds_applicationsummary: result.applicationSummary,
+      ds_conversationsummary: result.conversationSummary,
+      ds_decisionoptiontext: result.recommendedOption.slice(0, 200),
+      ds_comment: result.comment,
+      ds_basis: buildAiDecisionBasis(
+        result,
+        Boolean(application.ds_regulationsnapshot?.trim()),
+        similarCases.map((item) => item.title),
+      ),
+      ds_inputfingerprint: fingerprint,
+    });
+  },
+
+  /** 同じ承認グループの決裁済み申請。読めるものだけが返る（本人の権限）。 */
+  async getPastGroupApplications(groupId: string, excludeId: string): Promise<Application[]> {
+    return requireData(
+      await Ds_applicationsService.getAll({
+        filter: `_ds_approvalgroupid_value eq ${groupId} and ds_stage eq ${ApplicationStage.Decided} and ds_applicationid ne ${excludeId}`,
+        orderBy: ["modifiedon desc"],
+        top: SIMILAR_CASE_LIMIT,
+      }),
+      "getPastGroupApplications",
+    ) as Application[];
+  },
+
+  async getDecisionsFor(applicationIds: string[]): Promise<Decision[]> {
+    const ids = applicationIds.filter((id) => GUID_PATTERN.test(id));
+    if (ids.length === 0) return [];
+    return requireData(
+      await Ds_decisionsService.getAll({
+        filter: ids.map((id) => `_ds_applicationid_value eq ${id}`).join(" or "),
+        orderBy: ["ds_decidedat desc"],
+      }),
+      "getDecisionsFor",
+    ) as Decision[];
   },
 
   async createMessage(message: CreateMessage) {

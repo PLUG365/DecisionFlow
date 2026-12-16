@@ -44,7 +44,10 @@ export function getApprovalAccess(input: ApprovalAccessInput) {
     canManageParticipants: owner || assigned,
     // The applicant may reassign after submission too, so a departed assignee cannot strand it.
     canChangeDecider: (owner && (draft || submitted)) || (assigned && submitted),
-    canRunAiCheck: !decided && (owner || assigned),
+    // AI decisions draw on the group's past cases, so only the group and admins read them,
+    // and only the assigned decider runs them (2026-12-16, docs/AI_DECISION_GROUP_ONLY.md).
+    canReadAi: approver || (valid && Boolean(input.isAdmin)),
+    canRunAi: assigned && submitted && !owner,
     // No self-approval, even if an applicant who is an approver ended up assigned.
     canDecide: assigned && submitted && !owner,
   };

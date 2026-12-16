@@ -60,15 +60,6 @@ export type OperationWaitState = {
   description: string;
 };
 
-export type AiResultDialogMode = "draft" | "submit";
-
-export type AiResultDialogConfig = {
-  title: string;
-  primaryLabel: string;
-  showFinalSubmit: boolean;
-  showKeepDraft: boolean;
-};
-
 export type ParticipantInput = {
   userId?: string | null;
   role?: number | null;
@@ -349,34 +340,6 @@ export function getAiCheckWaitState(isPending: boolean): OperationWaitState {
     title: "AI判断を生成しています ✨",
     description:
       "申請内容とカテゴリ別レギュレーションを確認しています。このままお待ちください ☕",
-  };
-}
-
-export function canRefreshAiDecisionFromDecisionTab(
-  stage: number | null | undefined,
-  isPending: boolean,
-): boolean {
-  return (
-    !isPending && normalizeApplicationStage(stage) !== ApplicationStage.Decided
-  );
-}
-
-export function getAiResultDialogConfig(
-  mode: AiResultDialogMode,
-): AiResultDialogConfig {
-  if (mode === "submit") {
-    return {
-      title: "AIの事前確認結果",
-      primaryLabel: "本提出",
-      showFinalSubmit: true,
-      showKeepDraft: true,
-    };
-  }
-  return {
-    title: "AI事前確認が完了しました ✨",
-    primaryLabel: "閉じる",
-    showFinalSubmit: false,
-    showKeepDraft: false,
   };
 }
 

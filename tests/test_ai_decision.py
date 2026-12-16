@@ -154,7 +154,7 @@ class AiDecisionPromptDefinitionTests(unittest.TestCase):
 
         self.assertEqual(definition["triggers"]["manual"]["kind"], "PowerAppV2")
         trigger_schema = definition["triggers"]["manual"]["inputs"]["schema"]
-        self.assertEqual(trigger_schema["properties"]["text"]["title"], "applicationId")
+        self.assertEqual(trigger_schema["properties"]["text"]["title"], "promptInputs")
 
         run_ai = definition["actions"]["Run_AI_Prompt"]
         self.assertEqual(run_ai["inputs"]["host"]["operationId"], "aibuilderpredict_customprompt")
@@ -162,57 +162,17 @@ class AiDecisionPromptDefinitionTests(unittest.TestCase):
         self.assertIn("item/requestv2/application", run_ai["inputs"]["parameters"])
         self.assertIn("item/requestv2/categoryRegulation", run_ai["inputs"]["parameters"])
 
-        category_regulation = definition["actions"]["List_category_regulation"]
-        self.assertEqual(category_regulation["inputs"]["host"]["operationId"], "ListRecords")
-        self.assertEqual(category_regulation["inputs"]["parameters"]["entityName"], "ds_categories")
-        self.assertIn("ds_regulationtext", category_regulation["inputs"]["parameters"]["$select"])
-
-        # 類似案件には申請本文そのものを渡す。AI 生成列は「AI が過去に出した推奨」
-        # であって人が下した判断ではないため、類似案件の根拠にしてはいけない。
-        similar = definition["actions"]["List_similar_applications"]
-        self.assertEqual(similar["inputs"]["parameters"]["$top"], 30)
-        self.assertIn("_ds_categoryid_value", similar["inputs"]["parameters"]["$filter"])
-        self.assertIn("ds_body", similar["inputs"]["parameters"]["$select"])
-        self.assertNotIn("ds_aiapplicationsummary", similar["inputs"]["parameters"]["$select"])
-        self.assertNotIn("ds_aidecisionoptiontext", similar["inputs"]["parameters"]["$select"])
-
-        # 実際の判断結果と理由は ds_decision にしかないので、そこから取得する。
-        recent = definition["actions"]["List_recent_decisions"]
-        self.assertEqual(recent["inputs"]["parameters"]["entityName"], "ds_decisions")
-        self.assertIn("ds_rationale", recent["inputs"]["parameters"]["$select"])
-        self.assertIn("ds_decidedat", recent["inputs"]["parameters"]["$select"])
-        self.assertIn("ds_decisionoptionid(", recent["inputs"]["parameters"]["$expand"])
-        self.assertIn("ds_applicationid(", recent["inputs"]["parameters"]["$expand"])
-        self.assertNotIn("List_recent_decided_applications", definition["actions"])
-
-        prompt_inputs = definition["actions"]["Build_prompt_inputs"]
-        self.assertIn("同一カテゴリの過去申請", prompt_inputs["inputs"]["similarCases"])
-        self.assertIn("過去の判断", prompt_inputs["inputs"]["similarCases"])
-        self.assertIn("ds_rationale", prompt_inputs["inputs"]["similarCases"])
-        self.assertIn("categoryRegulation", prompt_inputs["inputs"])
-        self.assertIn("レギュレーション", prompt_inputs["inputs"]["categoryRegulation"])
-        self.assertIn("利用文脈", prompt_inputs["inputs"]["application"])
-
-        basis_json = definition["actions"]["Build_basis_json"]["inputs"]
-        self.assertIn("json('[]')", basis_json)
-        self.assertNotIn("createArray()", basis_json)
-        self.assertIn("structuredOutput/recommendation/risks", basis_json)
-        self.assertIn("structuredOutput/recommendation/similarCases", basis_json)
-        self.assertIn("regulationContext", basis_json)
-        self.assertIn("audience", basis_json)
-
-        update = definition["actions"]["Update_application_ai_decision"]
-        item = update["inputs"]["parameters"]["item"]
-        self.assertIn("ds_aiapplicationsummary", item)
-        self.assertIn("ds_aiconversationsummary", item)
-        self.assertIn("ds_aidecisionoptiontext", item)
-        self.assertIn("ds_aidecisioncomment", item)
-        self.assertIn("ds_aidecisionbasis", item)
-        self.assertIn("ds_aidecisionupdatedat", item)
-        self.assertIn("structuredOutput/recommendation/applicationSummary", item["ds_aiapplicationsummary"])
-        self.assertIn("structuredOutput/recommendation/recommendedDecision", item["ds_aidecisionoptiontext"])
-        self.assertIn("structuredOutput/recommendation/suggestedDecision", item["ds_aidecisionoptiontext"])
-        self.assertIn("structuredOutput/recommendation/recommendationReason", item["ds_aidecisioncomment"])
+        # 2026-12-16: the flow returns the result; the app stores it as the caller.
+        result = definition["actions"]["Build_result"]["inputs"]
+        self.assertIn("json('[]')", result["risks"])
+        self.assertNotIn("createArray()", json.dumps(result))
+        self.assertIn("structuredOutput/recommendation/risks", result["risks"])
+        self.assertIn("structuredOutput/recommendation/similarCases", result["similarCases"])
+        self.assertIn("structuredOutput/recommendation/applicationSummary", result["applicationSummary"])
+        self.assertIn("structuredOutput/recommendation/recommendedDecision", result["recommendedOption"])
+        self.assertIn("structuredOutput/recommendation/suggestedDecision", result["recommendedOption"])
+        self.assertIn("structuredOutput/recommendation/recommendationReason", result["comment"])
+        self.assertNotIn("Update_application_ai_decision", definition["actions"])
 
     def test_flow_does_not_create_regulation_history_or_snapshot_fields(self):
         application_table = next(
