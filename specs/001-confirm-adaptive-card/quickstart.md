@@ -277,7 +277,7 @@ YAML テンプレートでは `ConditionGroup` で `varConfirmStatus` を分岐�
 
 | `varConfirmStatus`  | 応答文                                                                                   |
 | ------------------- | ---------------------------------------------------------------------------------------- |
-| `succeeded`         | `判断を確定しました。案件ステージと通知は Decision_OnCreated で反映されます。`           |
+| `succeeded`         | `判断を確定しました。申請の状態と関係者への通知は、まもなく反映されます。`           |
 | `already_processed` | `この案件は既に判断確定済みです。最新状態を Code Apps で確認してください。`              |
 | `invalid_target`    | `対象案件が無効、または提出済みではありません。Code Apps で案件状態を確認してください。` |
 | `forbidden`         | `この案件の判断者として割り当てられていないため、判断を確定できません。`                 |
@@ -347,7 +347,7 @@ YAML テンプレートでは `ConditionGroup` で `varConfirmStatus` を分岐�
 
 `succeeded`:
 
-- 「判断を確定しました。案件ステージと通知は Decision_OnCreated で反映されます。」
+- 「判断を確定しました。申請の状態と関係者への通知は、まもなく反映されます。」
 
 `already_processed`:
 

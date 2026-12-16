@@ -12,8 +12,11 @@
 1. 実行者が systemuser として解決できる
 2. 本文が空でない
 3. 申請が存在する
-4. 申請が承認グループのものではない（グループの申請は拒否する。2026-12-16）
-5. 実行者がその申請の関係者である（ds_participant / 判断者 / 作成者のいずれか）
+4. 旧方式（グループなし）の申請では、実行者がその申請の関係者である
+   （ds_participant / 判断者 / 作成者のいずれか）
+5. 承認グループの申請では、投稿できるかを承認プラグインが判定する（2026-12-16）。
+   接続は呼び出した本人（invoker）なので、プラグインの実行者は本人になり、
+   アプリから投稿するときと同じ判定が効く。拒否されたら理由を返して終わる。
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from scripts.agent_flow_common import (  # noqa: E402
     response_action,
     return_and_stop,
     skills_trigger,
+    terminate_action,
     text_input,
     workflow_definition,
 )
@@ -46,7 +50,7 @@ load_dotenv()
 SOLUTION_NAME = os.environ.get("SOLUTION_NAME", "DecisionSupport")
 POST_MESSAGE_FLOW_NAME = "post_application_message"
 POST_MESSAGE_FLOW_DESCRIPTION = (
-    "DecisionFlow Assistant が申請の会話へコメントを投稿する。実行者が申請の関係者である場合のみ許可する。"
+    "DecisionFlow Assistant が申請の会話へコメントを投稿する。呼び出した本人の接続で書き、可否は関係者の判定と承認プラグインが決める。"
 )
 
 MESSAGE_KIND_COMMENT = 100000000
@@ -211,24 +215,26 @@ def build_post_application_message_clientdata() -> str:
         ),
     }
 
-    # Approval-group applications are refused (2026-12-16 decision); members post from the
-    # app, where the approval plugin checks the real caller against the group.
+    # Approval-group applications (2026-12-16 decision, docs/plans/2026-12-16_AI機能の整理.md):
+    # the flow writes on the caller's own connection, so the approval plugin sees the real
+    # caller and applies the same rules as the app. The flow's participant gate is only the
+    # legacy rule; for grouped applications the plugin is the authority.
     group = f"{_APPLICATION}?['_{PREFIX}_approvalgroupid_value']"
     actions["List_application"]["inputs"]["parameters"]["$select"] += f",_{PREFIX}_approvalgroupid_value"
-    actions["Validate_legacy_application"] = {
-        "type": "If",
-        "runAfter": {"Validate_application_found": ["Succeeded"]},
-        "expression": {"equals": [f"@empty({group})", True]},
-        "actions": {},
-        "else": {
-            "actions": _stop(
-                "Return_forbidden_grouped_application",
-                "forbidden",
-                "承認グループの申請には、アシスタントから投稿できません。アプリの会話欄から投稿してください。",
-            )
-        },
-    }
-    actions["List_actor_participation"]["runAfter"] = {"Validate_legacy_application": ["Succeeded"]}
+    actions["Validate_actor_is_participant"]["expression"]["or"].append(
+        {"equals": [f"@empty({group})", False]}
+    )
+    actions["Return_forbidden_by_server"] = response_action(
+        _response_body(
+            "forbidden",
+            "この申請には投稿できませんでした。申請の状態か、この申請での立場を確認してください。",
+        ),
+        MESSAGE_RESPONSE_PROPERTIES,
+        {"Create_message": ["Failed", "TimedOut"]},
+    )
+    actions["Stop_after_Return_forbidden_by_server"] = terminate_action(
+        {"Return_forbidden_by_server": ["Succeeded"]}
+    )
 
     # Legacy applications keep the hardening the flow already had: resolve only the signed-in
     # Dataverse user, require the topic's actor to be that user, and bind every later query

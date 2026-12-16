@@ -444,7 +444,7 @@ erDiagram
 | `Application_GenerateAiDecision`     | 入力は材料の JSON 文字列1つ。Dataverse の読み書きはしない | `DecisionRecommendation` を実行し、結果の JSON を `message` に入れて返す。失敗時は `ok=false` を返す |
 | `Application_DelegationRequest_OnCreated` | 要求がPending、申請がSubmitted、実行者が現在担当または`ds_Admin`、変更先が有効な`DecisionFlow-Deciders` | `createdby`を実行者として再評価し、判断者を1名へ更新。要求と専用履歴へ結果を残し、成功後に新旧担当者と申請者へメール通知する。トリガー同時実行数は1。 | Dataverse, Office 365 Outlook |
 | `ApplicationResource_DescribeLink` | サイト URL とファイルの指し方（パス、または共有リンクを符号化した `u!…`）が渡される | **呼び出した本人の資格で** SharePoint を読む。共有リンクは `_api/v2.0/shares` で解決し、25 MB 以下なら中身を取得。AI Builder `ResourceDescription` でテキストを抽出し、`ResourceDescriptionText` で説明文を書く。生成した説明は Code Apps 側で**説明欄の末尾に追記**する（上書きしない） | SharePoint（**invoker**）, Dataverse, AI Builder |
-| `post_application_message` | 実行者がサインイン中の本人（invoker・`EqualUserId`）と一致し、本文が空でなく、申請が存在し、**承認グループの申請ではない**（グループの申請はアプリの会話欄から投稿する。2026-12-16） | エージェントの発話ではなく**認証済みユーザー変数**から渡された実行者で `ds_message` を作成する。境界は [AGENT_WRITE_BOUNDARY.md](AGENT_WRITE_BOUNDARY.md) | Dataverse |
+| `post_application_message` | 実行者がサインイン中の本人（invoker・`EqualUserId`）と一致し、本文が空でなく、申請が存在すること。承認グループを指定した申請は承認プラグインが投稿権限を判定する | 認証済みユーザー変数から実行者を取得し、本人の権限で `ds_message` を作成する。[書き込み境界](AGENT_WRITE_BOUNDARY.md)・[導入手順 9-4](DEPLOY_SETUP.md) を参照 | Dataverse |
 
 <!-- markdownlint-enable MD060 -->
 

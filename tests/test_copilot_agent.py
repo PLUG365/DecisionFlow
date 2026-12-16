@@ -90,19 +90,15 @@ class AgentYamlInstructionsTests(unittest.TestCase):
         self.assertIn("できるふりをしない", self.instructions)
 
 
-class AgentCannotPostToConversationTests(unittest.TestCase):
-    """会話への投稿が**エージェントから消えたまま**であることを守る。
+class AgentPostsThroughTheTopicOnlyTests(unittest.TestCase):
+    """会話への投稿は、専用トピックからだけ、認証済みユーザーの値で呼ぶ。
 
-    経緯: 2026-08-10 にツール登録を消して実行者の束縛をトピックへ寄せ、
-    2026-08-15 にそのトピックごと削除した（MinoDev2 で公開が通らず、
-    トピックが直書きの flowId でフローを参照していたため）。
-
-    **このクラスは「束縛が正しいこと」ではなく「機能が無いこと」を守る。**
-    トピックやツール登録が戻ると、なりすまして投稿できる経路も戻る。
-
-    2026-08-16 追記: トピックを消したとき Instructions の
-    `## 会話への投稿` 節を消し忘れ、**存在しないトピックへ回そうとして
-    Escalate に落ちる**という実害が出た。片方だけ消せないことを守る。
+    経緯: 2026-08-10 にツール登録を消して実行者の束縛をトピックへ寄せ、2026-08-15 に
+    トピックごと削除した（当時の MinoDev2 で、直書きの flowId のフローが見つからず
+    公開が落ちたため）。2026-12-16 に戻した（docs/plans/2026-12-16_AI機能の整理.md）。
+    いまの投稿フローは呼び出した本人の接続（invoker）で書き、サインイン中の本人と
+    トピックの実行者が一致しないと止まる。可否は承認プラグインが本人で判定する。
+    flowId はソリューションに入ったフローの ID なので、移送先でも同じになる。
     """
 
     @classmethod
@@ -111,12 +107,22 @@ class AgentCannotPostToConversationTests(unittest.TestCase):
         cls.topic_yaml = agent_dir / "topics" / "postApplicationMessage.mcs.yml"
         cls.action_yaml = agent_dir / "actions" / "post_application_message.mcs.yml"
         cls.instructions = (agent_dir / "agent.mcs.yml").read_text(encoding="utf-8")
+        cls.flow_dirs = [d.name for d in (agent_dir / "workflows").iterdir()
+                         if d.name.startswith("post_application_message-")]
 
-    def test_the_topic_is_gone(self):
-        self.assertFalse(
-            self.topic_yaml.exists(),
-            "会話投稿トピックを戻すと、直書きの flowId で移送先の公開が落ちる。",
-        )
+    def test_the_topic_calls_the_solution_flow_with_the_signed_in_user(self):
+        topic = self.topic_yaml.read_text(encoding="utf-8")
+        self.assertIn("value: =System.User.PrincipalName", topic)
+        self.assertIn("value: =System.User.Id", topic)
+        self.assertIn("actorUpn: =Topic.actorUpn", topic)
+        self.assertIn("actorAadObjectId: =Topic.actorAadObjectId", topic)
+        self.assertEqual(len(self.flow_dirs), 1)
+        flow_id = self.flow_dirs[0].removeprefix("post_application_message-")
+        self.assertIn(f"flowId: {flow_id}", topic)
+
+    def test_the_topic_asks_before_posting(self):
+        topic = self.topic_yaml.read_text(encoding="utf-8")
+        self.assertLess(topic.index("kind: Question"), topic.index("kind: InvokeFlowAction"))
 
     def test_the_flow_is_not_registered_as_an_agent_tool(self):
         """ツール登録があると、生成オーケストレーションがトピックを迂回して直接呼ぶ。
@@ -129,14 +135,10 @@ class AgentCannotPostToConversationTests(unittest.TestCase):
             "post_application_message をツール登録すると、実行者の束縛が迂回される。",
         )
 
-    def test_instructions_do_not_route_to_the_removed_topic(self):
-        # 消したトピックへ回す手順が残ると、利用者には Escalate の案内が出る。
-        self.assertNotIn("## 会話への投稿", self.instructions)
-        self.assertNotIn("下の「会話への投稿」", self.instructions)
-
-    def test_instructions_say_posting_is_not_possible(self):
-        self.assertIn("会話へのコメント投稿はできない", self.instructions)
-        self.assertIn("会話タブ", self.instructions)
+    def test_instructions_route_posting_to_the_topic(self):
+        self.assertIn("## 会話へのコメント投稿", self.instructions)
+        self.assertIn("専用トピック（会話へ投稿）", self.instructions)
+        self.assertNotIn("会話へのコメント投稿はできない", self.instructions)
 
 
 class AgentYamlDecisionTopicTests(unittest.TestCase):

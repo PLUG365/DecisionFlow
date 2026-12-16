@@ -289,44 +289,48 @@ npx power-apps add-flow --flow-id {ApplicationResource_DescribeLink の workflow
 `src/generated` は git 管理外で復元が効かないため、フローを外すときは
 `remove-flow --flow-id ...` を使ってください。
 
-### 9-4. Code Apps から呼び出すフローを実行できるようにする
+### 9-4. フロー4本の実行専用ユーザーを設定する
 
 **利用者には2つとも要ります。片方だけでは呼び出せません。**
 
 | 要るもの | 内容 |
 | --- | --- |
 | Dataverse のセキュリティロール | App Opener 相当。`ds_Applicant` / `ds_Decider` / `ds_Admin` が満たす |
-| Power Automate の **Run only users** | 各フローの詳細画面で、DecisionFlow 利用者グループ、または Applicant / Decider を含むグループを追加 |
+| Power Automate の **Run only users** | 各フローの詳細画面で **Edit** を開き、申請者・判断者を含む DecisionFlow 利用者用の Entra セキュリティグループを追加して保存する。申請ごとの承認グループとは別に管理する |
 
 編集権限（Owner）は開発・運用担当者に限定します。
 
 #### 対象フロー
 
-**Code Apps から呼ぶフロー、つまり Power Apps V2 トリガーを持つフローが対象です。**
+| フロー | 呼び出し元 | 「実行専用ユーザーが提供」にする接続 |
+| --- | --- | --- |
+| `Participant_PreDelete_RevokeAccess` | Code Apps | なし |
+| `Application_GenerateAiDecision` | Code Apps | なし |
+| `ApplicationResource_DescribeLink` | Code Apps | SharePoint |
+| `post_application_message` | Copilot Studio の会話投稿トピック | Microsoft Dataverse |
 
-- `Participant_PreDelete_RevokeAccess`
-- `Application_GenerateAiDecision`
-- `ApplicationResource_DescribeLink`
+**実行できる人**と**接続に使う本人の指定**は同じパネルで別々に設定します。投稿フローは Code Apps の `add-flow` には追加しません。
 
-> **フローを追加したときは、トリガーの種別で判断してください。**
-> Power Apps V2 トリガーなら、この一覧に加えて Run only users を設定します。
-> Dataverse トリガー（`OpenApiConnectionWebhook`）、Recurrence、
-> Copilot Studio の `Skills` トリガーは**対象外**です。
->
-> 対象を機械的に確認するには、`workflow` の `clientdata` を引いて
-> `properties.definition.triggers` の `kind` が `PowerAppV2` のものを拾います。
+#### 導入・更新後の確認
 
-設定を忘れると、利用者からの呼び出しが
-`Microsoft.Dynamics.CRM.install` の **403**、または
-`connectivity/apis/shared_logicflows/connections/…` の **404** で失敗します。
+1. 導入先で各フローの **Run only users** を開き直し、対象者と接続を確認します。投稿フローは、エージェントのアクセスチームだけが表示されていても利用者の登録を確認してください。
+2. 投稿フローの Dataverse 接続は、Power Automate API で `source: Embedded` でも `impersonation.source: invoker` なら本人として実行する設定です。DevTest では `runtimeSource: invoker` だけを書き込んだ状態で本人として投稿できなかったため、再配信後も確認します。
+3. フロー所有者ではない利用者で、本人の検証用申請を開きます。エージェントから投稿を1回確定し、フローの成功と、作成者が本人の投稿が1件だけ増えたことを確認します。グループ経由の検証では個人への直接付与がない利用者を使います。
 
-#### 別件として混同しないこと
+実行権限がないと、アプリでは `install` の 403 や接続の 404、エージェントでは実行履歴が残らず `FlowRequestFailure` になることがあります。
 
-**「実行専用ユーザーが接続を提供」（`runtimeSource: invoker`）は別物です。**
-ポータルでは run-only users と同じパネルに出ますが、**利用者の実行権限ではなく
-フロー側の接続属性**で、呼び出した本人の資格で外部サービスを読ませたいフローだけが使います。
-`ApplicationResource_DescribeLink` の SharePoint 接続がこれに当たります
-（設計は [ARCHITECTURE.md](ARCHITECTURE.md) の 8.6）。
+フローを追加するときは、`PowerAppV2` に加え、`Skills` でも本人の接続を使うものを確認します。Dataverse の自動トリガーと定期実行は対象外です。
+
+#### Microsoft 365 Copilot から使うとき
+
+DevTest で確認した挙動（2026-12-17）。
+
+- エージェントが本人の接続を使うフローを呼ぶたびに、「接続して続行する（Microsoft Dataverse）」カードが表示されます。
+- 利用者には「表示されたら **許可** を押す」と案内してください。
+- 初回は、同意の前に判断カードを依頼すると `FlowActionBadRequest` の汎用エラーになり、フローの実行履歴も残りませんでした。
+- 同意し、エージェントを再公開した後は、投稿・判断カード発行・判断確定がすべて本人名義で成功しました。
+- 2回目以降は、許可を押さなくても処理が進みました。
+- 失敗の原因が同意だったのか再公開だったのかは、切り分けていません。導入時は、未同意の利用者で一度通しで確認します。
 
 
 
@@ -554,12 +558,16 @@ Instructions の「申請詳細リンク」セクションが `Get_ApplicationDe
 py scripts/deploy_adaptive_card_decision_confirmation.py
 ```
 
-これで以下 2 本のフローが Power Automate に作成・有効化されます。
+判断機能を使う場合は、9-4 の基本4本に次の2本を追加します。承認グループ付きの申請には、判断カードに対応した承認プラグインが必要です。更新前に権限変更をレビューしてください。
 
-| フロー名              | 役割                                                                                                                                                                        |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `issue_decision_card` | 判断カード発行。実行者が systemuser として解決でき、`ds_application` が `Submitted` で、実行者が割り当て判断者であることを確認したうえで、`ds_decisioncard` を `Issued` で作成し `cardInstanceId` と `status: issued` を返す。検証に落ちたときは行を作らない。実行者が解決できない・判断者でない場合は `forbidden`、提出済みでない場合は `invalid_target` を返す。**不正または不存在の `applicationId` と、判断者が未割当ての申請では status を返さずフローがエラー終了する**（`confirm_decision` と同じ挙動） |
-| `confirm_decision`    | Adaptive Card submit を検証し、`ds_decision` を作成して `ds_decisioncard` を `Consumed` に更新。`status: succeeded / already_processed / forbidden / invalid_target` を返す |
+| フロー | 本人確認と書き込み |
+| --- | --- |
+| `issue_decision_card` | 接続本人とトピックの Entra ID が一致し、提出済み申請の担当判断者である場合に、本人の判断カードを発行する |
+| `confirm_decision` | 本人・担当・提出状態を再確認し、今回の提出に対する未使用カード、選択肢、理由を検証する。カードを使用済みにしてから判断を作成する |
+
+両方の **Run only users** に判断機能の利用者を登録し、Microsoft Dataverse は「実行専用ユーザーが提供」にします。実行権限を付けても、申請ごとの担当は変わりません。管理者の固定接続で代用しないでください。
+
+カードに対応したチャネルで、担当外の拒否と担当本人の成功を確認します。アプリ内のチャットではカードを表示できないため、判断タブを利用します。書き込み結果が不明な場合（`write_uncertain`）はアプリで結果を確認し、未確定の場合だけ再発行します。同じカードを再送しないでください。
 
 入出力契約は [specs/001-confirm-adaptive-card/contracts/adaptive-card-decision-confirmation.md](../specs/001-confirm-adaptive-card/contracts/adaptive-card-decision-confirmation.md) を参照してください。
 

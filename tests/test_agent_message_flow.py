@@ -79,8 +79,7 @@ class AgentMessageFlowTests(unittest.TestCase):
             "Validate_body_exists": "Validate_user_found",
             "List_application": "Validate_body_exists",
             "Validate_application_found": "List_application",
-            "Validate_legacy_application": "Validate_application_found",
-            "List_actor_participation": "Validate_legacy_application",
+            "List_actor_participation": "Validate_application_found",
             "Validate_actor_is_participant": "List_actor_participation",
         }
         for action_name, predecessor in expected_chain.items():

@@ -311,6 +311,35 @@ class AdaptiveCardDecisionConfirmationFoundationTests(unittest.TestCase):
         self.assertEqual(response["decidedAt"], "2026-01-02T03:04:05Z")
         self.assertEqual(response["message"], "判断を確定しました。")
 
+    def test_caller_identity_and_write_policy(self):
+        deploy = importlib.import_module("scripts.deploy_adaptive_card_decision_confirmation")
+        for flow in deploy.adaptive_card_tool_flow_definitions().values():
+            props = json.loads(flow["clientdata"])["properties"]
+            ref, = props["connectionReferences"].values()
+            self.assertEqual(ref["impersonation"], {"source": "invoker"})
+            actions = props["definition"]["actions"]
+            query = actions["List_current_user"]["inputs"]["parameters"]["$filter"]
+            self.assertEqual(query, "isdisabled eq false and Microsoft.Dynamics.CRM.EqualUserId(PropertyName='systemuserid')")
+            gate = actions["Validate_user_found"]["expression"]["and"]
+            self.assertIn({"equals": ["@length(outputs('List_current_user')?['body/value'])", 1]}, gate)
+            self.assertIn("actorAadObjectId", str(gate))
+            self.assertIn("azureactivedirectoryobjectid", str(gate))
+            self.assertNotIn("actorUpn", str(gate))
+            for action in flatten_actions(actions):
+                if action.get("type") == "OpenApiConnection" and action["inputs"]["host"]["operationId"] in ("CreateRecord", "UpdateRecord"):
+                    self.assertEqual(action["inputs"]["retryPolicy"], {"type": "none"})
+            if "Validate_current_issued_card" in actions:
+                writes = actions["First_write_wins_check"]["actions"]
+                self.assertEqual(writes["Return_write_uncertain"]["runAfter"],
+                                 {"Create_decision": ["Failed", "Skipped", "TimedOut"]})
+                self.assertEqual(writes["Return_succeeded"]["runAfter"], {"Create_decision": ["Succeeded"]})
+                self.assertIn("ds_submittedat", str(actions["Validate_submitted_application"]["expression"]))
+                query = actions["List_current_issued_decisioncard"]["inputs"]["parameters"]["$filter"]
+                self.assertIn("createdon ge", query)
+                self.assertIn("ds_submittedat", query)
+                self.assertIn({"equals": ["@length(outputs('List_current_issued_decisioncard')?['body/value'])", 1]},
+                              actions["Validate_current_issued_card"]["expression"]["and"])
+
     def test_confirm_flow_creates_decision_consumes_card_and_never_updates_application(self):
         deploy = importlib.import_module("scripts.deploy_adaptive_card_decision_confirmation")
 
@@ -324,24 +353,14 @@ class AdaptiveCardDecisionConfirmationFoundationTests(unittest.TestCase):
         self.assertIn("ds_rationale", decision_item)
         self.assertIn("ds_applicationid@odata.bind", decision_item)
         self.assertIn("ds_decisionoptionid@odata.bind", decision_item)
-        # Adaptive Card 経由の判断も AI 推奨を控える。Code Apps 側だけに入れると
-        # 判断経路によって採否記録に穴が空く。
-        self.assertIn("ds_aisuggestionatdecision", decision_item)
-        self.assertIn(
-            "ds_aidecisionoptiontext",
-            decision_item["ds_aisuggestionatdecision"],
-        )
-        get_application = find_action(actions, "Get_application")
-        self.assertIn(
-            "ds_aidecisionoptiontext",
-            get_application["inputs"]["parameters"]["$select"],
-        )
-
+        self.assertNotIn("ds_aisuggestionatdecision", decision_item)
+        self.assertNotIn("ds_aidecisionoptiontext", json.dumps(actions))
+        self.assertEqual(create_decision["runAfter"], {"Consume_decisioncard": ["Succeeded"]})
         consume_card = find_action(actions, "Consume_decisioncard")
         self.assertEqual(consume_card["inputs"]["host"]["operationId"], "UpdateRecord")
         self.assertEqual(consume_card["inputs"]["parameters"]["entityName"], "ds_decisioncards")
         self.assertEqual(consume_card["inputs"]["parameters"]["item"]["ds_status"], 100000001)
-        self.assertEqual(consume_card["runAfter"], {"Create_decision": ["Succeeded"]})
+        self.assertEqual(consume_card["runAfter"], {})
 
         application_updates = [
             action
@@ -373,8 +392,8 @@ class AdaptiveCardDecisionConfirmationFoundationTests(unittest.TestCase):
         self.assertEqual(create_card["inputs"]["parameters"]["item"]["ds_status"], 100000000)
         self.assertIn("ds_name", create_card["inputs"]["parameters"]["item"])
         self.assertIn("ds_cardinstanceid", create_card["inputs"]["parameters"]["item"])
-        self.assertIn("actorAadObjectId", create_card["inputs"]["parameters"]["item"]["ds_actoraadobjectid"])
-        self.assertIn("actorUpn", create_card["inputs"]["parameters"]["item"]["ds_actorupn"])
+        self.assertIn("azureactivedirectoryobjectid", create_card["inputs"]["parameters"]["item"]["ds_actoraadobjectid"])
+        self.assertIn("domainname", create_card["inputs"]["parameters"]["item"]["ds_actorupn"])
 
         response = actions["Return_card_context"]
         self.assertEqual(response["type"], "Response")
@@ -412,7 +431,8 @@ class AdaptiveCardDecisionConfirmationFoundationTests(unittest.TestCase):
             "ds_applications",
         )
         submitted_gate = actions["Validate_submitted_application"]
-        self.assertEqual(submitted_gate["expression"], {"equals": ["@outputs('Get_application')?['body/ds_stage']", 100000001]})
+        self.assertIn({"equals": ["@outputs('Get_application')?['body/ds_stage']", 100000001]}, submitted_gate["expression"]["and"])
+        self.assertIn("ds_submittedat", str(submitted_gate["expression"]))
         self.assertIn("Return_invalid_application", submitted_gate["else"]["actions"])
 
         # 4. 実行者が判断者であること（判断者未割当ては coalesce で forbidden に倒す）
@@ -431,7 +451,14 @@ class AdaptiveCardDecisionConfirmationFoundationTests(unittest.TestCase):
         # 1 の式も固定する。他2つと違って未検証だと、反転しても緑のままになる。
         self.assertEqual(
             user_gate["expression"],
-            {"greater": ["@length(outputs('List_current_user')?['body/value'])", 0]},
+            {"and": [
+                {"equals": ["@length(outputs('List_current_user')?['body/value'])", 1]},
+                {"not": {"equals": ["@coalesce(triggerBody()?['actorAadObjectId'], '')", ""]}},
+                {"equals": [
+                    "@toLower(coalesce(first(outputs('List_current_user')?['body/value'])?['azureactivedirectoryobjectid'], ''))",
+                    "@toLower(coalesce(triggerBody()?['actorAadObjectId'], ''))",
+                ]},
+            ]},
         )
 
         # 検証どうしの順序。runAfter を見ないと「順序」の半分が担保されない。
@@ -706,7 +733,7 @@ class AdaptiveCardDecisionConfirmationFoundationTests(unittest.TestCase):
         self.assertIn("_ds_applicationid_value", prior_filter)
         self.assertIn("ds_status eq 100000000", prior_filter)
         self.assertIn("ds_actoraadobjectid", prior_filter)
-        self.assertIn("ds_actorupn", prior_filter)
+        self.assertNotIn("triggerBody", prior_filter)
 
         supersede = actions["Supersede_prior_issued_decisioncards"]
         self.assertEqual(supersede["type"], "Foreach")
@@ -867,8 +894,8 @@ class AdaptiveCardDecisionConfirmationFoundationTests(unittest.TestCase):
         self.assertEqual(current_user["inputs"]["host"]["operationId"], "ListRecords")
         self.assertEqual(current_user["inputs"]["parameters"]["entityName"], "systemusers")
         user_filter = json.dumps(current_user["inputs"]["parameters"].get("$filter"), ensure_ascii=False)
-        self.assertIn("azureactivedirectoryobjectid", user_filter)
-        self.assertIn("actorAadObjectId", user_filter)
+        self.assertIn("EqualUserId", user_filter)
+        self.assertNotIn("triggerBody", user_filter)
 
         issued_card = find_action(actions, "List_current_issued_decisioncard")
         self.assertEqual(issued_card["inputs"]["host"]["operationId"], "ListRecords")
@@ -876,7 +903,7 @@ class AdaptiveCardDecisionConfirmationFoundationTests(unittest.TestCase):
         card_filter = json.dumps(issued_card["inputs"]["parameters"].get("$filter"), ensure_ascii=False)
         self.assertIn("ds_status eq 100000000", card_filter)
         self.assertIn("ds_actoraadobjectid", card_filter)
-        self.assertIn("ds_actorupn", card_filter)
+        self.assertNotIn("triggerBody", card_filter)
 
         create_decision = find_action(actions, "Create_decision")
         create_item = create_decision["inputs"]["parameters"]["item"]
@@ -899,7 +926,7 @@ class AdaptiveCardDecisionConfirmationFoundationTests(unittest.TestCase):
         self.assertIn("_ds_applicationid_value", current_filter)
         self.assertIn("ds_status eq 100000000", current_filter)
         self.assertIn("ds_actoraadobjectid", current_filter)
-        self.assertIn("ds_actorupn", current_filter)
+        self.assertNotIn("triggerBody", current_filter)
 
         validate_card = find_action(actions, "Validate_current_issued_card")
         validate_json = json.dumps(validate_card, ensure_ascii=False)
