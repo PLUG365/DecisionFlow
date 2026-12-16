@@ -11,6 +11,7 @@ const ApplicationDetailPage = lazy(() => import("@/pages/application-detail"));
 const MentionsPage = lazy(() => import("@/pages/mentions"));
 const ResourcesPage = lazy(() => import("@/pages/resources"));
 const MastersPage = lazy(() => import("@/pages/masters"));
+const HelpPage = lazy(() => import("@/pages/help"));
 
 // ローディングコンポーネント
 const PageLoader = () => (
@@ -57,6 +58,7 @@ export const router = createBrowserRouter(
         { path: "mentions", element: withSuspense(MentionsPage) },
         { path: "resources", element: withSuspense(ResourcesPage) },
         { path: "masters", element: withSuspense(MastersPage) },
+        { path: "help", element: withSuspense(HelpPage) },
       ],
     },
   ],

@@ -3,6 +3,7 @@ import { NavLink } from "react-router-dom";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   AtSign,
+  CircleHelp,
   LayoutDashboard,
   Columns3,
   FileText,
@@ -65,6 +66,10 @@ export function Sidebar() {
           },
         ]
       : []),
+    {
+      category: "サポート",
+      items: [{ icon: CircleHelp, label: "ヘルプ", path: "help" }],
+    },
   ];
 
   return (
