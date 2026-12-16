@@ -154,13 +154,14 @@ export function buildRegulationCheckInputs(form: {
     application: [
       "利用文脈: 申請者向けの提出前の規程確認。判断者の判断を予想しない。判断選択肢は規程への適合度を表す。",
       "comment には規程に照らした助言を書き、risks には規程の該当箇所ごとに、足りない情報と修正例を書く。",
+      "類似案件・会話・資料は渡していない。それらには触れず、similarCases は空配列で返す。",
       `タイトル: ${form.title.trim()}`,
       `本文: ${form.body.trim()}`,
       `希望期限: ${form.dueDate || "未設定"}`,
     ].join("\n"),
     resources: "[]",
     conversation: "提出前のため会話履歴はありません。",
-    similarCases: "使用しない（申請者向けの規程確認）",
+    similarCases: "[]",
     decisionOptions: JSON.stringify(REGULATION_CHECK_OPTIONS.map((name) => ({ name, description: "規程への適合度" }))),
     categoryRegulation: `カテゴリ別レギュレーション: ${form.regulation.trim()}`,
   };
@@ -179,7 +180,9 @@ export function toRegulationCheckView(result: AiFlowResult): RegulationCheckView
     const record = item as Record<string, unknown>;
     const detail = typeof record.detail === "string" ? record.detail.trim() : "";
     const category = typeof record.category === "string" ? record.category.trim() : "";
-    return detail ? [{ category, detail }] : [];
+    // 類似案件は渡していないので、AIがそれに触れた指摘は規程の指摘ではない（2026-12-17 DevTest で確認）。
+    if (!detail || /類似(案件|事例)/.test(`${category}${detail}`)) return [];
+    return [{ category, detail }];
   });
   return { verdict, comment: result.comment.trim(), findings };
 }

@@ -280,7 +280,7 @@ describe("regulation check (applicant, before submitting)", () => {
     expect(inputs.application).toContain("本文: 大阪へ出張したい");
     expect(inputs.categoryRegulation).toContain("宿泊は1泊1万円まで");
     expect(inputs.resources).toBe("[]");
-    expect(inputs.similarCases).not.toContain("{");
+    expect(inputs.similarCases).toBe("[]");
     expect(inputs.conversation).not.toContain("{");
     const options = JSON.parse(inputs.decisionOptions).map((o: { name: string }) => o.name);
     expect(options).toEqual([...REGULATION_CHECK_OPTIONS]);
@@ -293,5 +293,14 @@ describe("regulation check (applicant, before submitting)", () => {
       { category: "宿泊", detail: "金額の記載がありません" }, { category: "空" }, "文字列", null,
     ] })).toEqual({ verdict: "修正・追記が必要", comment: "助言", findings: [{ category: "宿泊", detail: "金額の記載がありません" }] });
     expect(toRegulationCheckView({ ...base, recommendedOption: "承認", risks: [] }).verdict).toBe("判断できない");
+  });
+
+  it("drops findings about similar cases, which the applicant check never sends", () => {
+    const base = { applicationSummary: "", conversationSummary: "", comment: "", similarCases: [], recommendedOption: "規程に沿っている" };
+    expect(toRegulationCheckView({ ...base, risks: [
+      { category: "その他", detail: "申請者向けの規程確認では類似案件を使用しないため、比較していません" },
+      { category: "類似事例", detail: "参照なし" },
+      { category: "宿泊", detail: "金額の記載がありません" },
+    ] }).findings).toEqual([{ category: "宿泊", detail: "金額の記載がありません" }]);
   });
 });
