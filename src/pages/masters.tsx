@@ -4,7 +4,6 @@ import {
   type CategoryDraft,
   type CategoryItem,
 } from "@/components/category-admin";
-import { groupsEnabled } from "@/lib/approval-groups";
 import {
   InlineEditTable,
   type EditableColumn,
@@ -17,13 +16,9 @@ import {
   useDecisionOptions,
   useDeleteCategory,
   useIsAdmin,
-  useIsDecider,
   useUpdateCategory,
 } from "@/hooks/use-decisionflow";
-import {
-  canEditMasterData,
-  validateCategoryRegulationInput,
-} from "@/lib/decisionflow-utils";
+import { validateCategoryRegulationInput } from "@/lib/decisionflow-utils";
 import { isFixedDecisionOptionName } from "@/lib/decision-options";
 import { getOperationErrorMessage } from "@/lib/operation-error";
 import { useNotification } from "@/hooks/use-notification";
@@ -33,7 +28,6 @@ type MasterRow = Record<string, unknown> & { id: string };
 export default function MastersPage() {
   const toast = useNotification();
   const { data: isAdmin, isLoading: isAdminLoading } = useIsAdmin();
-  const { data: isDecider, isLoading: isDeciderLoading } = useIsDecider();
   const { data: categories = [] } = useCategories();
   const { data: decisionOptions = [] } = useDecisionOptions();
   const { data: flowData } = useDecisionFlowData();
@@ -41,8 +35,9 @@ export default function MastersPage() {
   const updateCategory = useUpdateCategory();
   const deleteCategory = useDeleteCategory();
 
-  if (isAdminLoading || isDeciderLoading) return <div />;
-  const canEditMasters = groupsEnabled ? !!isAdmin : canEditMasterData({ isAdmin, isDecider });
+  if (isAdminLoading) return <div />;
+  // マスタ（承認グループ・申請パターン・規程）を編集できるのは管理者だけ。
+  const canEditMasters = !!isAdmin;
 
   const groupName = (id: unknown) => {
     if (!id) return "全グループ共通";
@@ -57,7 +52,7 @@ export default function MastersPage() {
     template: item.ds_template ?? "",
     regulationText: item.ds_regulationtext ?? "",
     sortOrder: item.ds_sortorder ?? 0,
-    groupLabel: groupsEnabled ? groupName(item._ds_approvalgroupid_value) : undefined,
+    groupLabel: groupName(item._ds_approvalgroupid_value),
   }));
   const decisionRows: MasterRow[] = decisionOptions.map((item) => ({
     id: item.ds_decisionoptionid,
@@ -167,17 +162,17 @@ export default function MastersPage() {
         <p className="text-sm text-muted-foreground">
           {canEditMasters
             ? "カテゴリを保守します。判断選択肢はフローとチャットで利用する固定値として参照のみ表示します。"
-            : groupsEnabled ? "カテゴリと規程を参照できます。編集は管理者に依頼してください。" : "カテゴリとレギュレーションを参照できます。編集は判断者または管理者ロールで有効になります。"}
+            : "カテゴリと規程を参照できます。編集は管理者に依頼してください。"}
         </p>
       </div>
       <div
         className={
-          groupsEnabled && isAdmin
+          isAdmin
             ? "grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] gap-6 items-start"
             : "space-y-6"
         }
       >
-        {groupsEnabled && isAdmin && <GroupAdmin />}
+        {isAdmin && <GroupAdmin />}
         <Tabs defaultValue="categories" className="min-w-0">
           <TabsList>
             <TabsTrigger value="categories">カテゴリ</TabsTrigger>
@@ -192,7 +187,6 @@ export default function MastersPage() {
                   ? "カテゴリ別レギュレーションは申請者の提出前確認と判断者向けAI判断に利用します。"
                   : "現在のロールでは参照専用です。"
               }
-              showGroup={groupsEnabled}
               canEdit={canEditMasters}
               onSave={canEditMasters ? handleSaveCategory : undefined}
               onAdd={canEditMasters ? handleAddCategory : undefined}

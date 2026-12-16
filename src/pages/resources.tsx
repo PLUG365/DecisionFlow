@@ -16,7 +16,6 @@ import {
 } from "@/hooks/use-decisionflow";
 import { canManageApplicationResources, normalizeGuid } from "@/lib/decisionflow-utils";
 import { getApprovalAccess, canDeleteOwnResource, type ApprovalAccessInput } from "@/lib/approval-access";
-import { groupsEnabled } from "@/lib/approval-groups";
 import { getOperationErrorMessage } from "@/lib/operation-error";
 import { type ApplicationResource } from "@/types/decisionflow";
 import { useNotification } from "@/hooks/use-notification";
@@ -35,7 +34,7 @@ export default function ResourcesPage() {
     useState<ApplicationResource | null>(null);
   const { data } = useDecisionFlowData();
   const { systemUserId, isLoading: isIdentityLoading } = useCurrentSystemUser();
-  if (isAdminLoading || isApplicantLoading || (groupsEnabled && isIdentityLoading)) return <div />;
+  if (isAdminLoading || isApplicantLoading || isIdentityLoading) return <div />;
 
   const legacyManage = canManageApplicationResources({ isAdmin, isApplicant });
   const applicationMap = new Map<string, string>();
@@ -58,14 +57,10 @@ export default function ResourcesPage() {
       canAdd = access.canAddResource;
     }
     applicationMap.set(applicationId, application.ds_name);
-    // Without groups the form keeps listing every application, as before.
-    if (canAdd || !groupsEnabled) applicationOptions.push({ value: application.ds_applicationid, label: application.ds_name });
+    if (canAdd) applicationOptions.push({ value: application.ds_applicationid, label: application.ds_name });
   }
-  const visibleResources = groupsEnabled
-    ? resources.filter(resource => applicationMap.has(normalizeGuid(resource._ds_applicationid_value) ?? ""))
-    : resources;
+  const visibleResources = resources.filter(resource => applicationMap.has(normalizeGuid(resource._ds_applicationid_value) ?? ""));
   const canDelete = (resource: ApplicationResource) => {
-    if (!groupsEnabled) return legacyManage;
     const id = normalizeGuid(resource._ds_applicationid_value);
     if (!id || !applicationMap.has(id)) return false;
     const input = grouped.get(id);
@@ -92,7 +87,7 @@ export default function ResourcesPage() {
     });
   };
 
-  const canManageResources = groupsEnabled ? applicationOptions.length > 0 : legacyManage;
+  const canManageResources = applicationOptions.length > 0;
 
   const columns: TableColumn<ResourceRow>[] = [
     { key: "ds_name", label: "タイトル", sortable: true },
@@ -117,7 +112,7 @@ export default function ResourcesPage() {
           </Button>
         ) : null,
     },
-    ...((groupsEnabled ? visibleResources.some(canDelete) : canManageResources)
+    ...(visibleResources.some(canDelete)
       ? [
           {
             key: "actions",
@@ -164,8 +159,8 @@ export default function ResourcesPage() {
       />
 
       <ResourceFormModal
-        key={groupsEnabled ? applicationOptions.map(option => option.value).join(",") : undefined}
-        open={(!groupsEnabled || canManageResources) && isFormOpen}
+        key={applicationOptions.map(option => option.value).join(",")}
+        open={canManageResources && isFormOpen}
         onOpenChange={setIsFormOpen}
         applicationOptions={applicationOptions}
       />

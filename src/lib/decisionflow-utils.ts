@@ -82,13 +82,6 @@ export function shouldShowMasterManagementNavigation(): boolean {
   return true;
 }
 
-export function canEditMasterData(input: {
-  isAdmin?: boolean | null;
-  isDecider?: boolean | null;
-}): boolean {
-  return Boolean(input.isAdmin || input.isDecider);
-}
-
 /**
  * 関連資料を作成・削除できるか。
  *

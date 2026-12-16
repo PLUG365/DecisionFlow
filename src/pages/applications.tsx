@@ -1,5 +1,5 @@
 import { GroupPicker } from "@/components/group-picker";
-import { groupsEnabled, eligiblePatterns, validateRoute } from "@/lib/approval-groups";
+import { eligiblePatterns, validateRoute } from "@/lib/approval-groups";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Info, Pencil, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-react";
@@ -106,7 +106,8 @@ export default function ApplicationsPage() {
   const {data: flowData} = useDecisionFlowData();
   const approvalGroups = flowData?.approvalGroups ?? [];
   const [groupId, setGroupId] = useState("");
-  const groupForm = groupsEnabled && (!editingApplication || !!editingApplication._ds_approvalgroupid_value);
+  // 承認グループより前に作られた申請だけは、グループなしの旧フォームで編集する。
+  const groupForm = !editingApplication || !!editingApplication._ds_approvalgroupid_value;
   const group = approvalGroups.find(g => g.ds_approvalgroupid === groupId);
   const [formCategoryId, setFormCategoryId] = useState("");
   const [formDeciderId, setFormDeciderId] = useState("");
@@ -165,10 +166,10 @@ export default function ApplicationsPage() {
 
   const columns: TableColumn<ApplicationRow>[] = [
     { key: "ds_name", label: "タイトル", sortable: true,
-      ...(groupsEnabled ? { render: (item: ApplicationRow) => {
+      render: (item: ApplicationRow) => {
         const destination = approvalGroups.find(g => g.ds_approvalgroupid === item._ds_approvalgroupid_value);
         return <>{item.ds_name}{destination && <div className="text-sm text-muted-foreground">{destination.ds_name}</div>}</>;
-      } } : {}) },
+      } },
     {
       key: "ds_stage",
       label: "ステージ",

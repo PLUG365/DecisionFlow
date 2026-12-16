@@ -36,7 +36,6 @@ interface CategoryAdminProps {
   items: CategoryItem[];
   title: string;
   description: string;
-  showGroup?: boolean;
   canEdit: boolean;
   onSave?: (id: string, draft: CategoryDraft) => void;
   onAdd?: (draft: CategoryDraft) => void;
@@ -156,7 +155,6 @@ export function CategoryAdmin({
   items,
   title,
   description,
-  showGroup = false,
   canEdit,
   onSave,
   onAdd,
@@ -275,7 +273,7 @@ export function CategoryAdmin({
                         <span className="text-sm font-semibold">
                           カテゴリを編集
                         </span>
-                        {showGroup && item.groupLabel && (
+                        {item.groupLabel && (
                           <Badge variant="secondary">{item.groupLabel}</Badge>
                         )}
                       </div>
@@ -312,7 +310,7 @@ export function CategoryAdmin({
                           <span className="text-sm font-semibold text-foreground break-words">
                             {item.name}
                           </span>
-                          {showGroup && item.groupLabel && (
+                          {item.groupLabel && (
                             <Badge variant="secondary">{item.groupLabel}</Badge>
                           )}
                         </div>

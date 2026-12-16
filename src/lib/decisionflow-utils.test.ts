@@ -6,7 +6,6 @@ import {
   buildLatestDecisionOptionNameLookup,
   canDecideApplication,
   canReassignApplication,
-  canEditMasterData,
   canRefreshAiDecisionFromDecisionTab,
   canEditApplication,
   canReturnApplicationToDraft,
@@ -49,12 +48,6 @@ import { ApplicationStage } from "@/types/decisionflow";
 describe("master management access", () => {
   it("shows master management navigation to every user", () => {
     expect(shouldShowMasterManagementNavigation()).toBe(true);
-  });
-
-  it("allows only admin or decider to edit master data", () => {
-    expect(canEditMasterData({ isAdmin: true, isDecider: false })).toBe(true);
-    expect(canEditMasterData({ isAdmin: false, isDecider: true })).toBe(true);
-    expect(canEditMasterData({ isAdmin: false, isDecider: false })).toBe(false);
   });
 });
 

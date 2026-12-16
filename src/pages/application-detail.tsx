@@ -124,7 +124,6 @@ import { useDecisionDraft } from "@/hooks/use-decision-draft";
 import { getOperationErrorMessage } from "@/lib/operation-error";
 import { useNotification } from "@/hooks/use-notification";
 import { getApprovalAccess, getCommentRecipients } from "@/lib/approval-access";
-import { groupsEnabled } from "@/lib/approval-groups";
 import { ApplicationStage, ParticipantRole } from "@/types/decisionflow";
 
 const timelineDotClassName: Record<TimelineEventType, string> = {
@@ -437,7 +436,6 @@ export default function ApplicationDetailPage() {
    */
   useEffect(() => {
     setIsResourceFormOpen(false);
-    if (!groupsEnabled) return;
     // Keep unsent messages, recipients, and membership changes scoped to one application.
     setMessageBody("");
     setMentionTargetUserId("");

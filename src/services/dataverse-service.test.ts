@@ -30,6 +30,9 @@ vi.mock("@microsoft/power-apps/app", () => ({
 }));
 
 vi.mock("@microsoft/power-apps/data", () => ({}));
+vi.mock("./approval-groups-service", () => ({
+  listGroups: vi.fn().mockResolvedValue([]),
+}));
 
 vi.mock("@/generated/services/Ds_decisionsService", () => ({
   Ds_decisionsService: {
@@ -202,6 +205,11 @@ describe("DataverseService.requestApplicationDelegation", () => {
     createDelegationRequest.mockReset();
     getDelegationRequest.mockReset();
     updateApplicationRecord.mockClear();
+    // 承認グループより前の申請（グループなし）は、従来どおり担当変更要求を作る。
+    getApplicationRecord.mockResolvedValue({
+      success: true,
+      data: { ds_applicationid: "application-1" },
+    });
     createDelegationRequest.mockResolvedValue({
       success: true,
       data: { ds_delegationrequestid: "request-1" },
@@ -472,6 +480,7 @@ describe("DataverseService.getData", () => {
       });
 
     const { DataverseService } = await import("./dataverse-service");
+    vi.spyOn(DataverseService, "isCurrentUserAdmin").mockResolvedValue(true);
 
     const data = await DataverseService.getData();
 
@@ -552,6 +561,7 @@ describe("DataverseService.getData", () => {
     });
 
     const { DataverseService } = await import("./dataverse-service");
+    vi.spyOn(DataverseService, "isCurrentUserAdmin").mockResolvedValue(true);
 
     await DataverseService.getData();
 
@@ -563,6 +573,46 @@ describe("DataverseService.getData", () => {
         ds_regulationtext: expect.stringContaining("顧客影響"),
       }),
     );
+  });
+
+  it("leaves missing initial data alone when the user is not an administrator", async () => {
+    getCategories.mockResolvedValue({ success: true, data: [] });
+    getDecisionOptions.mockResolvedValue({ success: true, data: [] });
+
+    const { DataverseService } = await import("./dataverse-service");
+    const isAdmin = vi
+      .spyOn(DataverseService, "isCurrentUserAdmin")
+      .mockResolvedValue(false);
+
+    const data = await DataverseService.getData();
+
+    expect(isAdmin).toHaveBeenCalledTimes(1);
+    expect(createCategory).not.toHaveBeenCalled();
+    expect(createDecisionOption).not.toHaveBeenCalled();
+    expect(data.categories).toEqual([]);
+    expect(data.decisionOptions).toEqual([]);
+  });
+
+  it("does not check the role when no initial data is missing", async () => {
+    getCategories.mockResolvedValue({
+      success: true,
+      data: [{ ds_categoryid: "category-1", ds_name: "独自カテゴリ" }],
+    });
+    getDecisionOptions.mockResolvedValue({
+      success: true,
+      data: [
+        { ds_decisionoptionid: "option-1", ds_name: "承認" },
+        { ds_decisionoptionid: "option-2", ds_name: "却下" },
+        { ds_decisionoptionid: "option-3", ds_name: "差し戻し" },
+      ],
+    });
+
+    const { DataverseService } = await import("./dataverse-service");
+    const isAdmin = vi.spyOn(DataverseService, "isCurrentUserAdmin");
+
+    await DataverseService.getData();
+
+    expect(isAdmin).not.toHaveBeenCalled();
   });
 
   it("does not recreate default categories after administrators customize them", async () => {

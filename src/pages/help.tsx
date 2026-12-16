@@ -15,12 +15,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { StageBadge } from "@/components/stage-badge";
-import { groupsEnabled } from "@/lib/approval-groups";
 import { ApplicationStage } from "@/types/decisionflow";
 
 /**
  * 使い方のヘルプ。データを読まない固定の文章だけの画面。
  * 文言は画面上のボタン名・見出しと揃える（画面の文言を変えたらここも直す）。
+ * 初回の設定（管理者が最初に開くと初期データがそろう・承認グループを作る）も扱う。
  */
 
 type Step = { icon: LucideIcon; title: string; body: string };
@@ -91,15 +91,19 @@ const screens: ScreenGuide[] = [
     icon: Settings2,
     label: "マスタ管理",
     path: "/masters",
-    body: groupsEnabled
-      ? "承認グループ、申請パターン、規程を管理します。編集は管理者が行います。"
-      : "カテゴリとレギュレーションを管理します。編集は判断者または管理者が行います。",
+    body: "承認グループ、申請パターン、規程を管理します。編集は管理者が行います。",
   },
 ];
 
 type Faq = { q: string; a: string[] };
 
 const faqs: Faq[] = [
+  {
+    q: "申請先が選べない",
+    a: [
+      "受付中の承認グループがありません。管理者に、マスタ管理で承認グループを作ってもらってください。",
+    ],
+  },
   {
     q: "提出した申請を直したい",
     a: [
@@ -244,11 +248,9 @@ export default function HelpPage() {
       <Section id="help-roles" title="役割ごとの操作">
         <div className="space-y-2">
           <Disclosure summary="申請者（申請を出す人）">
-            {groupsEnabled && (
-              <p>
-                申請を作るときは、まず「申請先」のグループを選びます。迷ったら「申請の目的」を書いて「候補を探す」を押すと、AIが申請先を提案します。続けて「申請パターン」を選ぶと、本文のテンプレートと規程が使えます。
-              </p>
-            )}
+            <p>
+              申請を作るときは、まず「申請先」のグループを選びます。迷ったら「申請の目的」を書いて「候補を探す」を押すと、AIが申請先を提案します。続けて「申請パターン」を選ぶと、本文のテンプレートと規程が使えます。
+            </p>
             <p>
               本文はカテゴリのテンプレートを挿入して書き始められます。「レギュレーションを確認」で、提出前に守るべき決まりを読めます。
             </p>
@@ -274,10 +276,10 @@ export default function HelpPage() {
           </Disclosure>
           <Disclosure summary="管理者">
             <p>
-              {groupsEnabled
-                ? "マスタ管理で承認グループ（受付先・既定の判断者・承認メンバー）と、申請パターン・規程を管理します。"
-                : "マスタ管理でカテゴリ、本文テンプレート、レギュレーションを管理します。"}
-              判断選択肢（承認・却下・差し戻し）は固定で、変更できません。
+              マスタ管理で承認グループ（受付先・既定の判断者・承認メンバー）と、申請パターン・規程を管理します。判断選択肢（承認・却下・差し戻し）は固定で、変更できません。
+            </p>
+            <p>
+              導入直後は、管理者がアプリを最初に開いたときに、初期の申請パターンと判断選択肢が作られます。そのあと承認グループを1つ以上作ると、申請を受け付けられるようになります。
             </p>
           </Disclosure>
         </div>

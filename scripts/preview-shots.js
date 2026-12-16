@@ -1,6 +1,6 @@
 // 見た目の確認用（開発専用）：見本データで起動したアプリを Playwright で撮影する。
 // Playwright MCP の browser_run_code_unsafe に filename で渡して使う（このファイルは関数式1つだけを持つ）。
-// 起動: VITE_DECISIONFLOW_APPROVAL_GROUPS=1 npm run preview:ui 。出力先 df-preview/ は Git の管理外。
+// 起動: npm run preview:ui 。出力先 df-preview/ は Git の管理外。
 async (page) => {
   // 手元の確認用サーバー（vite.preview.config.ts の host・port と合わせる）。
   const BASE = ['http', '//' + ['127', '0', '0', '1'].join('.') + ':5174'].join(':')

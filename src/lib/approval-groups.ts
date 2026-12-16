@@ -1,6 +1,5 @@
 import type { ApprovalGroup, Category } from "@/types/decisionflow"
 
-export const groupsEnabled = import.meta.env.VITE_DECISIONFLOW_APPROVAL_GROUPS === "1"
 export type GroupRow = Omit<ApprovalGroup, "approverIds" | "active"> & { statecode?: number }
 export type MemberRow = { _ds_approvalgroupid_value: string; _ds_userid_value: string; ds_approvalmemberid?: string }
 

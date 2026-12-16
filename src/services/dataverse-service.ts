@@ -2,7 +2,6 @@ import { getContext } from "@microsoft/power-apps/app";
 import type { IOperationResult } from "@microsoft/power-apps/data";
 
 import { Ds_applicationresourcesService } from "@/generated/services/Ds_applicationresourcesService";
-import { groupsEnabled } from "@/lib/approval-groups";
 import { Ds_applicationsService } from "@/generated/services/Ds_applicationsService";
 import { Ds_categoriesService } from "@/generated/services/Ds_categoriesService";
 import { Ds_decisionoptionsService } from "@/generated/services/Ds_decisionoptionsService";
@@ -99,9 +98,7 @@ export const DataverseService = {
       this.getCategories(),
       this.getDecisionOptions(),
     ]);
-    const { categories, decisionOptions } = groupsEnabled
-      ? { categories: categoriesInitial, decisionOptions: decisionOptionsInitial }
-      : await this.ensureInitialData({
+    const { categories, decisionOptions } = await this.ensureInitialData({
       categories: categoriesInitial,
       decisionOptions: decisionOptionsInitial,
     });
@@ -128,11 +125,9 @@ export const DataverseService = {
       this.getDelegationHistories(),
     ]);
 
-    const approvalGroups = groupsEnabled
-      ? await (await import("./approval-groups-service")).listGroups()
-      : undefined;
+    const approvalGroups = await (await import("./approval-groups-service")).listGroups();
     return {
-      ...(approvalGroups ? { approvalGroups } : {}),
+      approvalGroups,
       applications,
       categories,
       decisionOptions,
@@ -209,14 +204,6 @@ export const DataverseService = {
       DEFAULT_DECISION_OPTIONS,
     );
 
-    await Promise.all([
-      ...categoriesToCreate.map((category) => this.createCategory(category)),
-      ...categoriesToBackfill.map((category) => this.updateCategory(category)),
-      ...decisionOptionsToCreate.map((option) =>
-        this.createDecisionOption(option),
-      ),
-    ]);
-
     if (
       categoriesToCreate.length === 0 &&
       categoriesToBackfill.length === 0 &&
@@ -224,6 +211,18 @@ export const DataverseService = {
     ) {
       return input;
     }
+
+    // マスタを書けるのは ds_Admin だけ。ソリューションを取り込んだ直後の環境では、
+    // 管理者が最初にアプリを開いたときに初期データがそろう。ほかの人は何もしない。
+    if (!(await this.isCurrentUserAdmin())) return input;
+
+    await Promise.all([
+      ...categoriesToCreate.map((category) => this.createCategory(category)),
+      ...categoriesToBackfill.map((category) => this.updateCategory(category)),
+      ...decisionOptionsToCreate.map((option) =>
+        this.createDecisionOption(option),
+      ),
+    ]);
 
     const [categories, decisionOptions] = await Promise.all([
       categoriesToCreate.length > 0 || categoriesToBackfill.length > 0
@@ -438,7 +437,7 @@ export const DataverseService = {
     const created = requireData(
       await Ds_applicationsService.create(
         stripUndefined({
-          "ds_approvalgroupid@odata.bind": groupsEnabled ? bind("ds_approvalgroups", application._ds_approvalgroupid_value) : undefined,
+          "ds_approvalgroupid@odata.bind": bind("ds_approvalgroups", application._ds_approvalgroupid_value),
           ds_name: application.ds_name,
           ds_body: application.ds_body,
           ds_stage: application.ds_stage ?? ApplicationStage.Draft,
@@ -457,7 +456,7 @@ export const DataverseService = {
       "createApplication",
     ) as Application;
 
-    if (groupsEnabled && application._ds_approvalgroupid_value) return created;
+    if (application._ds_approvalgroupid_value) return created;
     const currentUserId = await this.getCurrentSystemUserId();
     const participantsToCreate: CreateParticipant[] = [];
     if (currentUserId) {
@@ -502,7 +501,7 @@ export const DataverseService = {
     return requireData(
       await Ds_categoriesService.create(
         stripUndefined({
-          "ds_approvalgroupid@odata.bind": groupsEnabled ? bind("ds_approvalgroups", category._ds_approvalgroupid_value) : undefined,
+          "ds_approvalgroupid@odata.bind": bind("ds_approvalgroups", category._ds_approvalgroupid_value),
           ds_name: category.ds_name,
           ds_description: category.ds_description,
           ds_template: category.ds_template,
@@ -568,7 +567,7 @@ export const DataverseService = {
         id,
         stripUndefined({
           ds_name: changes.ds_name,
-          "ds_approvalgroupid@odata.bind": groupsEnabled ? bind("ds_approvalgroups", changes._ds_approvalgroupid_value) : undefined,
+          "ds_approvalgroupid@odata.bind": bind("ds_approvalgroups", changes._ds_approvalgroupid_value),
           ds_body: changes.ds_body,
           ds_stage: changes.ds_stage,
           ds_duedate: changes.ds_duedate,
@@ -602,12 +601,10 @@ export const DataverseService = {
     applicationName: string;
     requestedDeciderId: string;
   }): Promise<DelegationRequestOutcome> {
-    if (groupsEnabled) {
-      const app = requireData(await Ds_applicationsService.get(applicationId), "delegationApplication") as Application;
-      if (app._ds_approvalgroupid_value) {
-        await this.updateApplication({id: applicationId, _ds_deciderid_value: requestedDeciderId});
-        return { status: "processed", message: "判断者を変更しました。" };
-      }
+    const app = requireData(await Ds_applicationsService.get(applicationId), "delegationApplication") as Application;
+    if (app._ds_approvalgroupid_value) {
+      await this.updateApplication({id: applicationId, _ds_deciderid_value: requestedDeciderId});
+      return { status: "processed", message: "判断者を変更しました。" };
     }
     const created = requireData(
       await Ds_delegationrequestsService.create({
@@ -893,12 +890,10 @@ export const DataverseService = {
     applicationId,
     userId,
   }: DeleteParticipantInput) {
-    if (groupsEnabled) {
-      const app = requireData(await Ds_applicationsService.get(applicationId), "participantApplication") as Application;
-      if (app._ds_approvalgroupid_value) {
-        await Ds_participantsService.delete(participantId);
-        return;
-      }
+    const app = requireData(await Ds_applicationsService.get(applicationId), "participantApplication") as Application;
+    if (app._ds_approvalgroupid_value) {
+      await Ds_participantsService.delete(participantId);
+      return;
     }
     const revokeResult = requireData(
       await Participant_PreDelete_RevokeAccessService.Run({
