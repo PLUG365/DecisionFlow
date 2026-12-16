@@ -350,6 +350,7 @@ describe("DataverseService submit operations", () => {
 describe("DataverseService.generateAiDecision (group only)", () => {
   const appId = "aaaaaaaa-0000-0000-0000-000000000001";
   const group = "bbbbbbbb-0000-0000-0000-000000000001";
+  const category = "cccccccc-0000-0000-0000-000000000001";
   const submitted = {
     ds_applicationid: appId,
     ds_name: "対象",
@@ -357,6 +358,7 @@ describe("DataverseService.generateAiDecision (group only)", () => {
     ds_stage: 100000001,
     ds_regulationsnapshot: "規程",
     _ds_approvalgroupid_value: group,
+    _ds_categoryid_value: category,
     _ds_deciderid_value: "decider",
   };
   const result = {
@@ -373,8 +375,9 @@ describe("DataverseService.generateAiDecision (group only)", () => {
     getApplications.mockReset().mockResolvedValue({
       success: true,
       data: [
-        { ds_applicationid: "past-1", ds_name: "過去", ds_body: "過去本文", ds_stage: 100000004, _ds_approvalgroupid_value: group },
-        { ds_applicationid: "foreign", ds_name: "他グループ", ds_body: "見せない", ds_stage: 100000004, _ds_approvalgroupid_value: "other" },
+        { ds_applicationid: "past-1", ds_name: "過去", ds_body: "過去本文", ds_stage: 100000004, _ds_approvalgroupid_value: group, _ds_categoryid_value: category },
+        { ds_applicationid: "foreign", ds_name: "他グループ", ds_body: "見せない", ds_stage: 100000004, _ds_approvalgroupid_value: "other", _ds_categoryid_value: category },
+        { ds_applicationid: "other-pattern", ds_name: "別パターン", ds_body: "別カテゴリ本文", ds_stage: 100000004, _ds_approvalgroupid_value: group, _ds_categoryid_value: "other" },
       ],
     });
     getDecisions.mockReset().mockResolvedValue({
@@ -405,13 +408,14 @@ describe("DataverseService.generateAiDecision (group only)", () => {
     expect(getApplicationRecord).not.toHaveBeenCalled();
   });
 
-  it("sends only this group's past cases, read as the caller, and stores the result", async () => {
+  it("sends only this group's past cases of the same pattern, read as the caller, and stores the result", async () => {
     const { DataverseService } = await import("./dataverse-service");
 
     await DataverseService.generateAiDecision(appId);
 
     const pastQuery = getApplications.mock.calls[0][0];
     expect(pastQuery.filter).toContain(`_ds_approvalgroupid_value eq ${group}`);
+    expect(pastQuery.filter).toContain(`_ds_categoryid_value eq ${category}`);
     expect(pastQuery.filter).toContain("ds_stage eq 100000004");
     expect(pastQuery.filter).toContain(`ds_applicationid ne ${appId}`);
     expect(pastQuery.top).toBe(30);
@@ -420,6 +424,7 @@ describe("DataverseService.generateAiDecision (group only)", () => {
     expect(sent.similarCases).toContain("過去本文");
     expect(sent.similarCases).toContain("理由");
     expect(sent.similarCases).not.toContain("見せない");
+    expect(sent.similarCases).not.toContain("別カテゴリ本文");
     expect(sent.categoryRegulation).toContain("規程");
     expect(createAiDecisionRecord).toHaveBeenCalledWith(expect.objectContaining({
       applicationId: appId,
@@ -427,6 +432,16 @@ describe("DataverseService.generateAiDecision (group only)", () => {
       ds_comment: "コメント",
       ds_inputfingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
     }));
+  });
+
+  it("reads no past cases for an application without a pattern", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    getApplicationRecord.mockResolvedValue({ success: true, data: { ...submitted, _ds_categoryid_value: undefined } });
+
+    await DataverseService.generateAiDecision(appId);
+
+    expect(getApplications).not.toHaveBeenCalled();
+    expect(JSON.parse(runAiDecision.mock.calls[0][0].text).similarCases).toContain("なし");
   });
 
   it("stores nothing when the application changed while the AI ran", async () => {
@@ -447,6 +462,30 @@ describe("DataverseService.generateAiDecision (group only)", () => {
 
     await expect(DataverseService.generateAiDecision(appId)).rejects.toThrow();
     expect(createAiDecisionRecord).not.toHaveBeenCalled();
+  });
+
+  it("checks the applicant's form against the regulation without reading or writing Dataverse", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    runAiDecision.mockResolvedValueOnce({ success: true, data: { ok: "true", message: JSON.stringify({
+      ...result, recommendedOption: "規程に沿っている", risks: [{ category: "期限", detail: "期限を書くとよい" }],
+    }) } });
+
+    const view = await DataverseService.checkRegulation({ title: "題", body: "本文", regulation: "規程" });
+
+    expect(view).toEqual({ verdict: "規程に沿っている", comment: "コメント", findings: [{ category: "期限", detail: "期限を書くとよい" }] });
+    const sent = JSON.parse(runAiDecision.mock.calls[0][0].text);
+    expect(sent.similarCases).not.toContain("過去");
+    for (const read of [getApplicationRecord, getMessages, getResources, getApplications, getDecisions]) {
+      expect(read).not.toHaveBeenCalled();
+    }
+    expect(createAiDecisionRecord).not.toHaveBeenCalled();
+  });
+
+  it("refuses the regulation check without a body or a regulation", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    await expect(DataverseService.checkRegulation({ title: "題", body: " ", regulation: "規程" })).rejects.toThrow();
+    await expect(DataverseService.checkRegulation({ title: "題", body: "本文", regulation: "" })).rejects.toThrow();
+    expect(runAiDecision).not.toHaveBeenCalled();
   });
 
   it("stores nothing when the AI fails", async () => {

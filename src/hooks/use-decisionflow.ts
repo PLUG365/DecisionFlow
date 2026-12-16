@@ -266,6 +266,14 @@ export function useGenerateAiDecision() {
   });
 }
 
+/** Applicant's regulation check before submitting. Nothing is saved, so nothing to refetch. */
+export function useCheckRegulation() {
+  return useMutation({
+    mutationFn: (form: Parameters<typeof DataverseService.checkRegulation>[0]) =>
+      DataverseService.checkRegulation(form),
+  });
+}
+
 export function useSaveDraft() {
   const queryClient = useQueryClient();
   return useMutation({

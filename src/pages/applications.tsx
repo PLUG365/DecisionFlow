@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { Info, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import { FormColumns, FormModal, FormSection } from "@/components/form-modal";
+import { RegulationCheckPanel } from "@/components/regulation-check-panel";
 import { ListTable, type TableColumn } from "@/components/list-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,7 @@ import {
   useDecisionOptions,
   useDecisions,
   useConfirmFinalSubmit,
+  useCheckRegulation,
   useSaveDraft,
   useSystemUsers,
   useUpdateApplication,
@@ -47,6 +49,7 @@ import {
   getApplicationBodyPlaceholder,
   getSelectedCategoryRegulationInfo,
   buildLatestDecisionOptionNameLookup,
+  EMPTY_CATEGORY_REGULATION_MESSAGE,
   normalizeApplicationStage,
   shouldRequireCategoryForSubmission,
   validateApplicationInput,
@@ -64,9 +67,11 @@ import {
   type ApplicationStageValue,
 } from "@/types/decisionflow";
 import { getOperationErrorMessage } from "@/lib/operation-error";
+import type { RegulationCheckView } from "@/lib/ai-decision-input";
 import { useNotification } from "@/hooks/use-notification";
 
 type ApplicationRow = Application & Record<string, unknown>;
+type RegulationCheckState = { key: string; view: RegulationCheckView };
 
 export default function ApplicationsPage() {
   const toast = useNotification();
@@ -83,6 +88,8 @@ export default function ApplicationsPage() {
   const deleteApplication = useDeleteApplication();
   const saveDraft = useSaveDraft();
   const confirmFinalSubmit = useConfirmFinalSubmit();
+  const checkRegulation = useCheckRegulation();
+  const [regulationCheck, setRegulationCheck] = useState<RegulationCheckState | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingApplication, setEditingApplication] =
     useState<Application | null>(null);
@@ -326,6 +333,7 @@ export default function ApplicationsPage() {
     setFormDueDate("");
     setFormStage(ApplicationStage.Draft);
     setIsRegulationDialogOpen(false);
+    setRegulationCheck(null);
   };
 
   const openCreate = () => {
@@ -335,6 +343,7 @@ export default function ApplicationsPage() {
 
   const openEdit = (application: Application) => {
     setEditingApplication(application);
+    setRegulationCheck(null);
     setGroupId(application._ds_approvalgroupid_value ?? "");
     setFormName(application.ds_name ?? "");
     setFormBody(application.ds_body ?? "");
@@ -463,6 +472,30 @@ export default function ApplicationsPage() {
     });
   };
 
+  const regulationText = selectedCategoryRegulationInfo?.regulationText;
+  const regulation = regulationText && regulationText !== EMPTY_CATEGORY_REGULATION_MESSAGE ? regulationText : "";
+  const regulationCheckKey = JSON.stringify([formName.trim(), formBody.trim(), formDueDate, formCategoryId, regulation]);
+  const regulationBlockedReason = !formCategoryId
+    ? "申請パターンを選ぶと、規程に沿っているかをAIが確認できます。"
+    : !regulation
+      ? "このパターンには規程が未設定のため、AIの規程確認は使えません。"
+      : !formBody.trim()
+        ? "本文を入力すると、規程に沿っているかをAIが確認できます。"
+        : null;
+
+  const handleCheckRegulation = () => {
+    if (regulationBlockedReason) return;
+    const key = regulationCheckKey;
+    checkRegulation.mutate(
+      { title: formName, body: formBody, dueDate: formDueDate, regulation },
+      {
+        onSuccess: (view) => setRegulationCheck({ key, view }),
+        onError: (error) =>
+          toast.error(getOperationErrorMessage(error, "規程の確認に失敗しました。入力はそのまま残っています。")),
+      },
+    );
+  };
+
   const handleReturnToDraft = (application: Application) => {
     if (
       !canReturnApplicationToDraft({
@@ -507,7 +540,8 @@ export default function ApplicationsPage() {
     createApplication.isPending ||
     updateApplication.isPending ||
     saveDraft.isPending ||
-    confirmFinalSubmit.isPending;
+    confirmFinalSubmit.isPending ||
+    checkRegulation.isPending;
 
   return (
     <div className="space-y-6">
@@ -582,6 +616,11 @@ export default function ApplicationsPage() {
         }}
         title={editingApplication ? "申請を編集" : "申請を作成"}
         maxWidth="3xl"
+        waitState={{
+          visible: checkRegulation.isPending,
+          title: "規程との照合をしています ✨",
+          description: "入力した内容を、選んだパターンの規程と照らし合わせています。このままお待ちください。",
+        }}
         onSave={handleSave}
         saveLabel={formStage === ApplicationStage.Submitted ? "提出" : "下書き保存"}
         isSaving={isSaving}
@@ -684,6 +723,14 @@ export default function ApplicationsPage() {
               />
             </div>
           </FormSection>
+
+          <RegulationCheckPanel
+            blockedReason={regulationBlockedReason}
+            isPending={checkRegulation.isPending}
+            result={regulationCheck?.view ?? null}
+            isStale={Boolean(regulationCheck) && regulationCheck?.key !== regulationCheckKey}
+            onCheck={handleCheckRegulation}
+          />
 
           <FormSection title="担当と期限">
             <FormColumns columns={2}>

@@ -3,16 +3,21 @@ import { describe, expect, it } from "vitest";
 import {
   buildAiDecisionBasis,
   buildPromptInputs,
+  buildRegulationCheckInputs,
   computeInputFingerprint,
   latestAiDecision,
   parseAiFlowResult,
+  REGULATION_CHECK_OPTIONS,
   selectSimilarCases,
   toAiDecisionView,
+  toRegulationCheckView,
 } from "./ai-decision-input";
 import { ApplicationStage, type Application, type Decision } from "@/types/decisionflow";
 
 const group = "11111111-1111-1111-1111-111111111111";
 const otherGroup = "22222222-2222-2222-2222-222222222222";
+const category = "33333333-3333-3333-3333-333333333333";
+const otherCategory = "44444444-4444-4444-4444-444444444444";
 
 function app(id: string, extra: Partial<Application> = {}): Application {
   return {
@@ -21,6 +26,7 @@ function app(id: string, extra: Partial<Application> = {}): Application {
     ds_body: `本文${id}`,
     ds_stage: ApplicationStage.Decided,
     _ds_approvalgroupid_value: group,
+    _ds_categoryid_value: category,
     ...extra,
   };
 }
@@ -80,6 +86,29 @@ describe("selectSimilarCases", () => {
     expect(cases.every((c) => c.rationale?.startsWith("新しい"))).toBe(true);
     const times = cases.map((c) => c.decidedAt ?? "");
     expect([...times].sort().reverse()).toEqual(times);
+  });
+
+  it("keeps only the same pattern (category), compared case-insensitively", () => {
+    const cases = selectSimilarCases({
+      target,
+      applications: [
+        app("same-pattern", { _ds_categoryid_value: category.toUpperCase() }),
+        app("other-pattern", { _ds_categoryid_value: otherCategory }),
+        app("no-pattern", { _ds_categoryid_value: undefined }),
+      ],
+      decisions: [],
+      decisionOptions: options,
+    });
+    expect(cases.map((c) => c.title)).toEqual(["申請same-pattern"]);
+  });
+
+  it("returns nothing for a target without a pattern, never widening to the whole group", () => {
+    expect(selectSimilarCases({
+      target: app("no-pattern-target", { ds_stage: ApplicationStage.Submitted, _ds_categoryid_value: undefined }),
+      applications: [app("x"), app("y", { _ds_categoryid_value: undefined })],
+      decisions: [],
+      decisionOptions: options,
+    })).toEqual([]);
   });
 
   it("returns nothing for a target without a group", () => {
@@ -238,5 +267,31 @@ describe("latestAiDecision and toAiDecisionView", () => {
     expect(toAiDecisionView(undefined, app("empty", { _ds_approvalgroupid_value: undefined }))).toBeUndefined();
     // Grouped applications never fall back to their own columns.
     expect(toAiDecisionView(undefined, app("grouped", { ds_aidecisioncomment: "古い列" }))).toBeUndefined();
+  });
+});
+
+describe("regulation check (applicant, before submitting)", () => {
+  const form = { title: " 出張申請 ", body: " 大阪へ出張したい ", dueDate: "2026-12-31", regulation: "宿泊は1泊1万円まで" };
+
+  it("sends only the form and the regulation, with a compliance scale instead of decision options", () => {
+    const inputs = buildRegulationCheckInputs(form);
+    expect(inputs.application).toContain("申請者向けの提出前の規程確認");
+    expect(inputs.application).toContain("タイトル: 出張申請");
+    expect(inputs.application).toContain("本文: 大阪へ出張したい");
+    expect(inputs.categoryRegulation).toContain("宿泊は1泊1万円まで");
+    expect(inputs.resources).toBe("[]");
+    expect(inputs.similarCases).not.toContain("{");
+    expect(inputs.conversation).not.toContain("{");
+    const options = JSON.parse(inputs.decisionOptions).map((o: { name: string }) => o.name);
+    expect(options).toEqual([...REGULATION_CHECK_OPTIONS]);
+    expect(options).not.toContain("承認");
+  });
+
+  it("maps the AI result to a verdict and findings, never to a decision", () => {
+    const base = { applicationSummary: "", conversationSummary: "", comment: " 助言 ", similarCases: [] };
+    expect(toRegulationCheckView({ ...base, recommendedOption: "修正・追記が必要", risks: [
+      { category: "宿泊", detail: "金額の記載がありません" }, { category: "空" }, "文字列", null,
+    ] })).toEqual({ verdict: "修正・追記が必要", comment: "助言", findings: [{ category: "宿泊", detail: "金額の記載がありません" }] });
+    expect(toRegulationCheckView({ ...base, recommendedOption: "承認", risks: [] }).verdict).toBe("判断できない");
   });
 });
