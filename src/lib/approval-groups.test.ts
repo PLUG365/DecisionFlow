@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { activeGroups, buildGroups, eligiblePatterns, parseSuggestions, validateRoute } from "./approval-groups"
+import { activeGroups, buildGroups, eligiblePatterns, validateRoute } from "./approval-groups"
 const groups = buildGroups([
   { ds_approvalgroupid:"a", ds_name:"営業", _ds_deciderid_value:"x", statecode:0 },
   { ds_approvalgroupid:"b", ds_name:"開発", _ds_deciderid_value:"y", statecode:0 },
@@ -25,9 +25,4 @@ it("グループをまたぐ担当・規程と消失した受付先を拒否",()
   expect(validateRoute(groups,categories,"d","y","1")).toBeTruthy()
   expect(validateRoute(groups,categories,"a","y","1","y")).toBeTruthy()
   expect(validateRoute(groups,categories,"a","y","1","x")).toBe("")
-})
-it("提案は受付先のみに限定し不正出力では手動選択",()=>{
-  const open = activeGroups(groups)
-  expect(parseSuggestions('[{"index":1,"reason":"合致"},{"index":1},{"index":9}]',open)).toEqual([{id:"b",reason:"合致"}])
-  expect(parseSuggestions('error',open)).toEqual([])
 })

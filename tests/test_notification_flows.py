@@ -108,10 +108,8 @@ class NotificationFlowDefinitionTests(unittest.TestCase):
 
     def test_application_submitted_email_resolves_deeplink_from_solution_environment_variable(self):
         previous_app_url = flows.DECISIONFLOW_APP_BASE_URL
-        previous_app_id = flows.COPILOT_TEAMS_APP_ID
         try:
             flows.DECISIONFLOW_APP_BASE_URL = "https://apps.powerapps.com/play/decisionflow"
-            flows.COPILOT_TEAMS_APP_ID = ""
             clientdata = _clientdata(flows.build_application_submitted_clientdata(CONNECTION_REFS, "ds"))
             actions = clientdata["properties"]["definition"]["actions"]["If_submitted"]["actions"]
             body = actions["If_decider_has_email"]["actions"]["If_decider_has_email_send"]["inputs"]["parameters"]["emailMessage/Body"]
@@ -121,21 +119,18 @@ class NotificationFlowDefinitionTests(unittest.TestCase):
             self.assertIn("?deepLink=%2Fapplications%2F", body)
             self.assertIn("triggerOutputs()?['body/ds_applicationid']", body)
             self.assertNotIn("https://apps.powerapps.com/play/decisionflow", body)
-            self.assertIn("teams.microsoft.com/l/chat/0/0", body)
-            self.assertIn("Get_Copilot_Teams_App_Id", body)
+            self.assertNotIn("teams.microsoft.com/l/chat/0/0", body)
+            self.assertNotIn("Get_Copilot_Teams_App_Id", body)
             self.assertIn("List_DecisionFlow_App_Base_Url_Definition", actions)
             self.assertIn("Get_DecisionFlow_App_Base_Url", actions)
             self.assertIn("ds_DecisionFlowAppBaseUrl", json.dumps(actions["List_DecisionFlow_App_Base_Url_Definition"], ensure_ascii=False))
         finally:
             flows.DECISIONFLOW_APP_BASE_URL = previous_app_url
-            flows.COPILOT_TEAMS_APP_ID = previous_app_id
 
     def test_application_submitted_email_keeps_runtime_deeplink_when_base_url_unset(self):
         previous_app_url = flows.DECISIONFLOW_APP_BASE_URL
-        previous_app_id = flows.COPILOT_TEAMS_APP_ID
         try:
             flows.DECISIONFLOW_APP_BASE_URL = ""
-            flows.COPILOT_TEAMS_APP_ID = ""
             clientdata = _clientdata(flows.build_application_submitted_clientdata(CONNECTION_REFS, "ds"))
             body = clientdata["properties"]["definition"]["actions"]["If_submitted"]["actions"]["If_decider_has_email"]["actions"]["If_decider_has_email_send"]["inputs"]["parameters"]["emailMessage/Body"]
 
@@ -143,14 +138,11 @@ class NotificationFlowDefinitionTests(unittest.TestCase):
             self.assertIn("Get_DecisionFlow_App_Base_Url", body)
         finally:
             flows.DECISIONFLOW_APP_BASE_URL = previous_app_url
-            flows.COPILOT_TEAMS_APP_ID = previous_app_id
 
     def test_stalled_reminder_email_resolves_deeplink_from_solution_environment_variable(self):
         previous_app_url = flows.DECISIONFLOW_APP_BASE_URL
-        previous_app_id = flows.COPILOT_TEAMS_APP_ID
         try:
             flows.DECISIONFLOW_APP_BASE_URL = "https://apps.powerapps.com/play/decisionflow"
-            flows.COPILOT_TEAMS_APP_ID = ""
             clientdata = _clientdata(flows.build_stalled_reminder_clientdata(CONNECTION_REFS, "ds"))
             condition = clientdata["properties"]["definition"]["actions"]["For_each_submitted_application"]["actions"]["If_stalled_and_has_decider"]
             body = condition["actions"]["If_decider_has_email"]["actions"]["If_decider_has_email_send"]["inputs"]["parameters"]["emailMessage/Body"]
@@ -161,7 +153,6 @@ class NotificationFlowDefinitionTests(unittest.TestCase):
             self.assertIn("ds_applicationid", body)
         finally:
             flows.DECISIONFLOW_APP_BASE_URL = previous_app_url
-            flows.COPILOT_TEAMS_APP_ID = previous_app_id
 
     def test_decision_and_mention_emails_include_deeplink_when_base_url_set(self):
         previous_app_url = flows.DECISIONFLOW_APP_BASE_URL
@@ -198,28 +189,6 @@ class NotificationFlowDefinitionTests(unittest.TestCase):
             self.assertIn("Get_DecisionFlow_App_Base_Url", decision_body)
             self.assertIn("Get_DecisionFlow_App_Base_Url", mention_body)
         finally:
-            flows.DECISIONFLOW_APP_BASE_URL = previous_app_url
-
-    def test_application_submitted_email_resolves_copilot_deep_link_from_solution_environment_variable(self):
-        previous_app_id = flows.COPILOT_TEAMS_APP_ID
-        previous_app_url = flows.DECISIONFLOW_APP_BASE_URL
-        try:
-            flows.COPILOT_TEAMS_APP_ID = "bot-app-id"
-            flows.DECISIONFLOW_APP_BASE_URL = "https://apps.powerapps.com/play/decisionflow"
-            clientdata = _clientdata(flows.build_application_submitted_clientdata(CONNECTION_REFS, "ds"))
-            actions = clientdata["properties"]["definition"]["actions"]["If_submitted"]["actions"]
-            body = actions["If_decider_has_email"]["actions"]["If_decider_has_email_send"]["inputs"]["parameters"]["emailMessage/Body"]
-
-            self.assertIn("teams.microsoft.com/l/chat/0/0", body)
-            self.assertIn("Get_Copilot_Teams_App_Id", body)
-            self.assertIn("startsWith(outputs('Get_Copilot_Teams_App_Id'),'28:')", body)
-            self.assertIn("encodeUriComponent", body)
-            self.assertNotIn("bot-app-id", body)
-            self.assertNotIn("https://apps.powerapps.com/play/decisionflow", body)
-            self.assertIn("List_Copilot_Teams_App_Id_Definition", actions)
-            self.assertIn("ds_CopilotTeamsAppId", json.dumps(actions["List_Copilot_Teams_App_Id_Definition"], ensure_ascii=False))
-        finally:
-            flows.COPILOT_TEAMS_APP_ID = previous_app_id
             flows.DECISIONFLOW_APP_BASE_URL = previous_app_url
 
     def test_decision_created_flow_notifies_applicant_and_participants(self):
@@ -358,37 +327,18 @@ class NotificationFlowDefinitionTests(unittest.TestCase):
         self.assertIn("Get_decider", condition["actions"])
         self.assertIn("If_decider_has_email", condition["actions"])
 
-    def test_stalled_reminder_email_resolves_copilot_deep_link_from_solution_environment_variable(self):
-        previous_app_id = flows.COPILOT_TEAMS_APP_ID
-        try:
-            flows.COPILOT_TEAMS_APP_ID = "28:already-prefixed"
-            clientdata = _clientdata(flows.build_stalled_reminder_clientdata(CONNECTION_REFS, "ds"))
-            condition = clientdata["properties"]["definition"]["actions"]["For_each_submitted_application"]["actions"]["If_stalled_and_has_decider"]
-            body = condition["actions"]["If_decider_has_email"]["actions"]["If_decider_has_email_send"]["inputs"]["parameters"]["emailMessage/Body"]
-
-            self.assertIn("teams.microsoft.com/l/chat/0/0", body)
-            self.assertIn("Get_Copilot_Teams_App_Id", body)
-            self.assertNotIn("28:already-prefixed", body)
-            self.assertIn("推奨判断と判断コメントドラフト", body)
-        finally:
-            flows.COPILOT_TEAMS_APP_ID = previous_app_id
-
-    def test_ensure_notification_environment_variables_upserts_solution_environment_definitions(self):
-        existing = {"value": [{"environmentvariabledefinitionid": "existing-app-url"}]}
-        created_response = unittest.mock.Mock(ok=True, headers={"OData-EntityId": "environmentvariabledefinitions(created-copilot-id)"})
+    def test_ensure_notification_environment_variables_upserts_only_app_base_url(self):
         session = unittest.mock.Mock()
         session.headers = {}
-        session.post.return_value = created_response
+        session.post.return_value = unittest.mock.Mock(ok=True, headers={"OData-EntityId": "environmentvariabledefinitions(created-id)"})
 
-        with patch.object(flows, "api_get", side_effect=[existing, {"value": []}]) as api_get, patch.object(flows, "get_session", return_value=session):
+        with patch.object(flows, "api_get", side_effect=[{"value": []}]) as api_get, patch.object(flows, "get_session", return_value=session):
             flows.ensure_notification_environment_variables("ds")
 
-        self.assertEqual(api_get.call_count, 2)
+        self.assertEqual(api_get.call_count, 1)
         self.assertIn("ds_DecisionFlowAppBaseUrl", api_get.call_args_list[0].args[0])
-        self.assertIn("ds_CopilotTeamsAppId", api_get.call_args_list[1].args[0])
-        self.assertEqual(session.post.call_count, 1)
         body = session.post.call_args.kwargs["json"]
-        self.assertEqual(body["schemaname"], "ds_CopilotTeamsAppId")
+        self.assertEqual(body["schemaname"], "ds_DecisionFlowAppBaseUrl")
         self.assertEqual(body["type"], 100000000)
 
     def test_teams_action_is_optional_and_uses_supported_parameters(self):

@@ -22,7 +22,7 @@ AI判断は同じ承認グループの過去案件を材料にするため、申
 2. `DECISIONFLOW_APPROVAL_GROUPS=1` で `py scripts/setup_dataverse.py --schema-only`（日本語の環境では `DATAVERSE_LANGUAGE_CODE=1041`。1033 のままだと列の作成で 0x80044195 になる）。
 3. `DECISIONFLOW_APPROVAL_GROUPS=1` で `py scripts/setup_security_roles.py`。
 4. プラグインのアセンブリを更新し、`ds_aidecision` のステップ6件を登録する（ソリューション `DecisionSupport` に含める）。
-5. `py scripts/deploy_ai_decision.py` と `py scripts/deploy_agent_message_flow.py`。
+5. `py scripts/deploy_ai_decision.py`。（エージェントの投稿フロー `deploy_agent_message_flow.py` は 2026-12-18 に撤去した）
 6. アプリのデータソースに `ds_aidecision` を追加して配信する（`npx power-apps add-data-source --api-id dataverse --resource-name ds_aidecision`）。
 
 ### 検証（AI判断）

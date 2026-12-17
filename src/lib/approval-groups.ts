@@ -31,18 +31,3 @@ export function validateRoute(groups: ApprovalGroup[], categories: Category[], g
   if (!eligiblePatterns(categories,groupId).some(c => c.ds_categoryid === categoryId)) return "申請先に合う申請パターンを選んでください。"
   return ""
 }
-
-export function parseSuggestions(text: string, groups: ApprovalGroup[]) {
-  const results: {id:string;reason:string}[] = []
-  try {
-    const data: unknown = JSON.parse(text.trim().replace(/^\x60{3}(?:json)?|\x60{3}$/gi, ""))
-    if (!Array.isArray(data)) return []
-    for (const entry of data) {
-      if (!Number.isInteger(entry?.index) || typeof entry?.reason !== "string") continue
-      const id = groups[entry.index]?.ds_approvalgroupid
-      if (id && !results.some(r=>r.id===id)) results.push({id, reason:entry.reason.slice(0,120)})
-      if (results.length===3) break
-    }
-  } catch { return [] }
-  return results
-}

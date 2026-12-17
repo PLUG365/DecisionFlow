@@ -122,7 +122,7 @@ Error: Remote changes conflict with local changes. Run 'pac copilot pull' first 
 
 現時点で確実に動く代替手段は、**新環境では YAML を持ち込まず、`docs/DEPLOY_SETUP.md` の
 「エージェント定義の正本」の内容を見ながら Copilot Studio の UI で手動構築する**こと。
-`docs/PLAN.md` の Phase 3 チェックリストは実際に手動構築したときの記録であり、
+`docs/_archive/PLAN.md` の Phase 3 チェックリストは実際に手動構築したときの記録であり、
 「移送手順」を意味するものではない（引用時に誤って移送手順であるかのように書いたため、
 ここで訂正しておく）。
 

@@ -11,7 +11,7 @@
 > 一覧を足すときは、**その一覧を参照している節も一緒に探すこと。**
 >
 > **未確認のまま**: データモデル（2章）、UI 設計の 3.1 / 3.3〜3.5、
-> セキュリティロール定義（8.2）、Copilot Studio のトピック設計。
+> セキュリティロール定義（8.2）。
 
 ---
 
@@ -24,7 +24,6 @@
 | **Dataverse**                  | 申請・会話・判断・関係者・カテゴリの一元管理 | リレーショナル / 行レベルセキュリティ / 監査が必須             |
 | **Code Apps**                  | 申請者UI / 判断者UI / 経営ダッシュボード     | 判断キュー・スレッドUI・負荷チャート等カスタムビジュアルが必要 |
 | **Power Automate**             | イベント駆動の通知・リマインド・AI 判断生成  | 確定的フロー処理                                               |
-| **Copilot Studio**             | DecisionFlow Assistant                       | 判断待ち一覧 / 申請概要 / 類似案件 / 判断ドラフト              |
 | **AI Builder (AI プロンプト)** | `DecisionRecommendation` による AI 判断生成、`ResourceDescription` / `ResourceDescriptionText` による関連資料の説明生成 | フローから再利用 + 構造化 JSON 出力                            |
 
 ### 1.2 全体アーキテクチャ
@@ -48,7 +47,6 @@ flowchart TB
         T6[("ds_category<br/>カテゴリ<br/>レギュレーション")]
         T7[("ds_decisionoption<br/>判断選択肢")]
         T8[("ds_applicationresource<br/>関連資料")]
-        T9[("ds_decisioncard<br/>Adaptive Card発行")]
     end
 
     subgraph PA["Power Automate"]
@@ -58,13 +56,6 @@ flowchart TB
         F4["④メンション通知"]
         F5["⑤AI判断生成<br/>判断者が開いたとき/手動更新"]
         F6["⑥資料の説明生成<br/>説明を生成ボタン"]
-    end
-
-    subgraph CS["Copilot Studio - DecisionFlow Assistant"]
-        A1["状況照会"]
-        A2["類似案件検索"]
-        A3["推奨判断提示"]
-        A4["関係者追加提案"]
     end
 
     subgraph AI["AI Builder Prompts"]
@@ -85,7 +76,6 @@ flowchart TB
     T1 -.スケジュール.-> F2
     T5 -.作成トリガー.-> F3
     T3 -.作成トリガー.-> F4
-    T9 -.カード発行/消費.-> T5
     UI -->|AI判断の材料（本人の権限で読む）| F5
 
     F1 -.Teamsチャネル設定時.-> E1
@@ -107,12 +97,6 @@ flowchart TB
     P3 -->|抽出テキスト| P4
     P4 -->|説明文| UI
 
-    CS -->|ナレッジ参照| DV
-    CS -->|判断確定ツール| DV
-    CS -->|ツール呼び出し| P2
-
-    UI -->|チャット| CS
-    E1 -.エージェント公開.-> CS
 ```
 
 ---
@@ -205,7 +189,7 @@ erDiagram
 | `ds_delegationrequest`   | 担当変更要求     | 操作要求           | 申請(Lookup), 変更先判断者(Lookup→SystemUser), 変更前判断者, 状態, 処理日時, 結果                                                                          |
 | `ds_delegationhistory`   | 担当変更履歴     | 監査履歴           | 要求・申請・実行者・変更前/後判断者(Lookup), 結果, 詳細, 処理日時                                                                                           |
 | `ds_category`            | カテゴリ         | マスタ             | 名称, 説明, 推奨フォーマット(Memo), レギュレーション(Memo)。カテゴリごとに1つのAI判断用確認観点を保持する                                                 |
-| `ds_decisionoption`      | 判断選択肢       | 固定システムマスタ | 名称, 説明, 並び順。固定値は `承認` / `却下` / `差し戻し`。フロー・Copilot Studio・Adaptive Card が名称で参照するため、運用中に追加・名称変更・削除しない |
+| `ds_decisionoption`      | 判断選択肢       | 固定システムマスタ | 名称, 説明, 並び順。固定値は `承認` / `却下` / `差し戻し`。フローとプラグインが名称で参照するため、運用中に追加・名称変更・削除しない |
 | `SystemUser`             | システムユーザー | 標準               | （申請者 = `createdby` で取得、判断者・関係者は Lookup）                                                                                                  |
 
 <!-- markdownlint-enable MD060 -->
@@ -341,7 +325,7 @@ erDiagram
 
 **判断選択肢** (`ds_decisionoption`): 承認 / 却下 / 差し戻し
 
-`ds_decisionoption` は固定システムマスタとして扱う。Code Apps、Power Automate、Copilot Studio、Adaptive Card 判断確定処理はこの3名称を契約として参照するため、通常運用で追加・名称変更・削除しない。判断コメント内で条件や追加確認事項を表現し、判断選択肢そのものは増やさない。
+`ds_decisionoption` は固定システムマスタとして扱う。Code Apps、Power Automate、プラグインはこの3名称を契約として参照するため、通常運用で追加・名称変更・削除しない。判断コメント内で条件や追加確認事項を表現し、判断選択肢そのものは増やさない。
 
 通常のソリューションエクスポートでは `ds_category` / `ds_decisionoption` のテーブル定義は含まれるが、通常テーブルの行データは含まれない。ソリューションインポート版では、Code Apps 初回起動時に `ds_category` が空の場合は初期カテゴリと初期レギュレーションを作成し、`ds_decisionoption` は固定3件の不足分を自動補完する。
 
@@ -414,14 +398,10 @@ erDiagram
 | `Application_GenerateAiDecision`     | アプリが集めた材料で AI 判断を生成して返す（保存はアプリ） | Power Apps V2: 担当の判断者が申請を開いたとき / 「AI判断更新」ボタン |
 | `Application_DelegationRequest_OnCreated` | Submitted申請の判断担当を安全に変更する       | Dataverse: `ds_delegationrequest` 行追加                                  |
 | `ApplicationResource_DescribeLink`   | 関連資料の URL を読んで説明文を生成する（G13）     | Power Apps V2: Code Apps の「説明を生成」ボタン                           |
-| `post_application_message`           | エージェントが申請の会話へ投稿する                 | Copilot Studio エージェントのツール呼び出し                               |
-| `issue_decision_card`                | 判断確定用の Adaptive Card を発行する              | Copilot Studio エージェントのツール呼び出し                               |
-| `confirm_decision`                   | カードの submit を受けて `ds_decision` を作成する  | Copilot Studio エージェントのツール呼び出し                               |
-| `Get_ApplicationDetailUrl`           | 申請詳細の URL を環境変数から組み立てて返す        | Copilot Studio エージェントのツール呼び出し（`Skills` トリガー）          |
 
 <!-- markdownlint-enable MD060 -->
 
-**この表が正本。** 下3本は Copilot Studio 用の agent flow で、設計の詳細は 6.3 にある。
+**この表が正本。**
 
 > **本数を書かない。** 環境には他に、プラットフォームが環境作成時に入れる
 > マネージドの下書きフロー（`SLAInstanceMonitoringWarningAndExpiryFlow` など）も存在する。
@@ -444,7 +424,6 @@ erDiagram
 | `Application_GenerateAiDecision`     | 入力は材料の JSON 文字列1つ。Dataverse の読み書きはしない | `DecisionRecommendation` を実行し、結果の JSON を `message` に入れて返す。失敗時は `ok=false` を返す |
 | `Application_DelegationRequest_OnCreated` | 要求がPending、申請がSubmitted、実行者が現在担当または`ds_Admin`、変更先が有効な`DecisionFlow-Deciders` | `createdby`を実行者として再評価し、判断者を1名へ更新。要求と専用履歴へ結果を残し、成功後に新旧担当者と申請者へメール通知する。トリガー同時実行数は1。 | Dataverse, Office 365 Outlook |
 | `ApplicationResource_DescribeLink` | サイト URL とファイルの指し方（パス、または共有リンクを符号化した `u!…`）が渡される | **呼び出した本人の資格で** SharePoint を読む。共有リンクは `_api/v2.0/shares` で解決し、25 MB 以下なら中身を取得。AI Builder `ResourceDescription` でテキストを抽出し、`ResourceDescriptionText` で説明文を書く。生成した説明は Code Apps 側で**説明欄の末尾に追記**する（上書きしない） | SharePoint（**invoker**）, Dataverse, AI Builder |
-| `post_application_message` | 実行者がサインイン中の本人（invoker・`EqualUserId`）と一致し、本文が空でなく、申請が存在すること。承認グループを指定した申請は承認プラグインが投稿権限を判定する | 認証済みユーザー変数から実行者を取得し、本人の権限で `ds_message` を作成する。[書き込み境界](AGENT_WRITE_BOUNDARY.md)・[導入手順 9-4](DEPLOY_SETUP.md) を参照 | Dataverse |
 
 <!-- markdownlint-enable MD060 -->
 
@@ -497,8 +476,7 @@ Code Apps から呼ばれるフローの実行には、**Dataverse のセキュ�
 
 | 環境変数スキーマ名          | 用途                                                                                                                         |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `ds_DecisionFlowAppBaseUrl` | Outlook メールの「申請を開く」リンクの Code Apps URL ベース／Copilot Studio エージェントの `Get_ApplicationDetailUrl` 解決元 |
-| `ds_CopilotTeamsAppId`      | Outlook メールの「申請について相談する」Teams チャットリンクの botChannelRegistrationAppId                                   |
+| `ds_DecisionFlowAppBaseUrl` | Outlook メールの「申請を開く」リンクの Code Apps URL ベース |
 
 ソリューションインポート先では、この 2 つを対象環境の値に設定する。チャット起動プロンプトには Code Apps URL を含めず、申請タイトルだけを渡す。
 
@@ -589,38 +567,9 @@ code interpreter が要る。だが入れるとモデルが黙る。**この2つ
 
 ---
 
-## 6. Copilot Studio エージェント
+## 6. （欠番）Copilot Studio エージェント
 
-### 6.1 エージェント仕様
-
-| 項目       | 値                              |
-| ---------- | ------------------------------- |
-| 名前       | DecisionFlow Assistant          |
-| スキーマ名 | `ds_DecisionFlowAssistant`      |
-| モード     | 生成オーケストレーション        |
-| 公開先     | Teams / Microsoft 365 Copilot   |
-| 認証       | Microsoft Entra ID ユーザー認証 |
-
-### 6.2 主要なユースケース
-
-| ユーザー発話例                     | エージェントの動作                                         |
-| ---------------------------------- | ---------------------------------------------------------- |
-| 「判断待ちの申請を教えて」         | 提出済み申請を利用者の参照可能範囲で一覧表示               |
-| 「この申請の概要を教えて」         | 申請本文・AI申請概要・会話履歴から背景、目的、論点を要約   |
-| 「関連資料リンクを教えて」         | `ds_applicationresource` のリンクを一覧表示                |
-| 「過去の類似案件は？」             | 過去の判断済み申請と判断理由を検索し、共通点・相違点を提示 |
-| 「判断コメントのドラフトを作って」 | 推奨判断、根拠、リスク、判断コメント案を生成               |
-| 申請情報が不足している             | Code Apps の申請リンクまたは申請タイトルの貼り付けを促す   |
-
-### 6.3 ツール構成
-
-- **ナレッジ**: Dataverse `ds_application` / `ds_message` / `ds_applicationresource` / `ds_decision` / `ds_decisionoption`
-- **判断確定ツール**: Generative Orchestration は維持し、判断確定カードの表示・submit 受信だけ専用 Adaptive Card Topic で扱う。Power Automate agent flow は `issue_decision_card` と `confirm_decision` を提供する。
-- **申請詳細リンクツール**: Power Automate agent flow `Get_ApplicationDetailUrl` を `Skills` トリガーで提供する。エージェントは申請を案内するときにこのツールを呼び出し、戻り値の `applicationUrl` をユーザーに提示する。ツールは `ds_DecisionFlowAppBaseUrl` を Dataverse の `environmentvariabledefinitions` / `environmentvariablevalues` から実行時解決し、`?deepLink=%2Fapplications%2F{applicationId}` を付加する。環境変数未設定時は空文字列を返し、エージェントは Code Apps の申請詳細画面で確認するよう案内する。Instructions に固定 URL は埋め込まない。
-- **会話投稿ツール**: Power Automate agent flow `post_application_message` を提供する。**実行者はエージェントの推論ではなく認証済みユーザー変数（`System.User.Id` / `System.User.PrincipalName`）から渡す。** 会話本文から組み立ててはならない。許可する操作の範囲は [AGENT_WRITE_BOUNDARY.md](AGENT_WRITE_BOUNDARY.md)
-- **カード責務**: Adaptive Card JSON は Copilot Studio 側に保持し、schema 1.5 と `Action.Submit` のみを使う。Power Automate はカード表示 JSON を所有しない。
-- **正本イベント**: Copilot Studio のカード処理は `ds_decision` を作成し、`ds_application` を直接更新しない。案件ステージ・通知は `Decision_OnCreated` に委譲する。
-- **通知連携**: `Application_OnSubmitted` / `Application_StalledReminder` の Outlook メールに、Teams エージェント会話へのディープリンクを追加可能。リンク設定はソリューション環境変数 `ds_DecisionFlowAppBaseUrl` / `ds_CopilotTeamsAppId` から実行時に読み取る。
+2026-12-18 に撤去した（`docs/plans/2026-12-18_承認グループ中心への作り直し.md` 5章）。アプリ内の AI は AI Builder のプロンプトだけで構成する。
 
 ---
 
@@ -636,7 +585,6 @@ sequenceDiagram
     participant Flow as Power Automate
     participant AI as AI Builder
     participant SP as SharePoint
-    participant CS as Copilot Studio
 
     申->>App: 申請作成
     App->>DV: ds_application 作成
@@ -773,7 +721,7 @@ UI は「失敗しました」ではなく「まだ開けません」と伝え�
 | --------------------------------- | ------------------ | ------------------------------------------------ |
 | セキュリティロール定義            | ✅                 | 権限マトリクスごと移送される                     |
 | テーブル・列・リレーション        | ✅                 | 標準                                             |
-| Code Apps / フロー / エージェント | ✅                 | 標準                                             |
+| Code Apps / フロー               | ✅                 | 標準                                             |
 | 接続参照（Connection Reference）  | ✅ 定義のみ        | 接続実体は移送先で再作成                         |
 | 環境変数（Environment Variables） | ✅                 | 値は移送先で上書き（環境固有値はここに切り出す） |
 | ロールとユーザーの紐付け          | ❌                 | テナント固有のユーザー ID。再割当が必要          |
@@ -792,4 +740,3 @@ UI は「失敗しました」ではなく「まだ開けません」と伝え�
 5. 作成した Dataverse グループチームに `ds_Decider` ロールを手動付与する
 6. Power Automate 接続を再作成（Dataverse / Outlook / Teams）
 7. Code Apps の `power.config.json` を `npx power-apps init` で再生成
-8. Copilot Studio の公開先（Teams チャネル等）を再設定

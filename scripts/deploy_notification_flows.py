@@ -53,13 +53,10 @@ def _group_mode() -> bool:
 
 # Deprecated compatibility hooks for unit tests. Notification links are resolved
 # from solution environment variables at flow runtime, not from .env.
-COPILOT_TEAMS_APP_ID = ""
 DECISIONFLOW_APP_BASE_URL = ""
 
 APP_BASE_URL_ENVVAR_DISPLAY_NAME = "DecisionFlow App Base URL"
 APP_BASE_URL_ENVVAR_SUFFIX = "DecisionFlowAppBaseUrl"
-COPILOT_TEAMS_APP_ID_ENVVAR_DISPLAY_NAME = "DecisionFlow Copilot Teams App ID"
-COPILOT_TEAMS_APP_ID_ENVVAR_SUFFIX = "CopilotTeamsAppId"
 
 
 def _connector_id(connector: str) -> str:
@@ -355,26 +352,15 @@ def _runtime_environment_variable_actions(schema_name: str, label: str, run_afte
     }
 
 
-def _notification_runtime_config_actions(prefix: str, include_copilot: bool = False) -> dict:
-    actions = _runtime_environment_variable_actions(
+def _notification_runtime_config_actions(prefix: str) -> dict:
+    return _runtime_environment_variable_actions(
         _environment_variable_schema_name(prefix, APP_BASE_URL_ENVVAR_SUFFIX),
         "DecisionFlow_App_Base_Url",
     )
-    if include_copilot:
-        actions.update(
-            _runtime_environment_variable_actions(
-                _environment_variable_schema_name(prefix, COPILOT_TEAMS_APP_ID_ENVVAR_SUFFIX),
-                "Copilot_Teams_App_Id",
-            )
-        )
-    return actions
 
 
-def _runtime_config_run_after(include_copilot: bool = False) -> dict:
-    run_after = {"Get_DecisionFlow_App_Base_Url": ["Succeeded"]}
-    if include_copilot:
-        run_after["Get_Copilot_Teams_App_Id"] = ["Succeeded"]
-    return run_after
+def _runtime_config_run_after() -> dict:
+    return {"Get_DecisionFlow_App_Base_Url": ["Succeeded"]}
 
 
 def _app_link_lines(application_id_expression: str) -> list[str]:
@@ -384,24 +370,6 @@ def _app_link_lines(application_id_expression: str) -> list[str]:
         "'?deepLink=%2Fapplications%2F', "
         f"{application_id_expression}, "
         "'\">申請詳細ページ</a>'))}"
-    )
-    return [line]
-
-
-def _assistant_link_lines(title_expression: str, application_id_expression: str | None = None) -> list[str]:
-    del application_id_expression
-    message_expression = (
-        "concat('申請「', "
-        f"{title_expression}, "
-        "'」について、概要・関連資料・過去類似案件・推奨判断と判断コメントドラフトを教えてください。')"
-    )
-    line = (
-        "@{if(equals(outputs('Get_Copilot_Teams_App_Id'),''),'',concat('AIアシスタント: <a href=\"https://teams.microsoft.com/l/chat/0/0?users=', "
-        "if(startsWith(outputs('Get_Copilot_Teams_App_Id'),'28:'), outputs('Get_Copilot_Teams_App_Id'), concat('28:', outputs('Get_Copilot_Teams_App_Id'))), "
-        "'&message=', encodeUriComponent("
-        f"{message_expression}"
-        "), "
-        "'\">申請について相談する</a>'))}"
     )
     return [line]
 
@@ -504,7 +472,6 @@ def build_application_submitted_clientdata(connection_refs: dict[str, str], pref
             "希望期限: @{coalesce(triggerOutputs()?['body/ds_duedate'],'未設定')}",
             "本文: " + _html_text(f"triggerOutputs()?['body/{prefix}_body']"),
             *_app_link_lines("triggerOutputs()?['body/ds_applicationid']"),
-            *_assistant_link_lines("triggerOutputs()?['body/ds_name']", "triggerOutputs()?['body/ds_applicationid']"),
         ],
     )
     teams_body = "<b>申請が提出されました</b><br>申請: " + _html_text(name)
@@ -513,7 +480,7 @@ def build_application_submitted_clientdata(connection_refs: dict[str, str], pref
             "type": "If",
             "expression": {"equals": [f"@triggerOutputs()?['body/{prefix}_stage']", SUBMITTED_STAGE]},
             "actions": {
-                **_notification_runtime_config_actions(prefix, include_copilot=True),
+                **_notification_runtime_config_actions(prefix),
                 "Get_decider": _get_record_action(
                     "systemusers",
                     f"@triggerOutputs()?['body/_{prefix}_deciderid_value']",
@@ -529,12 +496,12 @@ def build_application_submitted_clientdata(connection_refs: dict[str, str], pref
                     "outputs('Get_decider')?['body/internalemailaddress']",
                     subject,
                     body,
-                    {"Get_decider": ["Succeeded"], **_runtime_config_run_after(include_copilot=True)},
+                    {"Get_decider": ["Succeeded"], **_runtime_config_run_after()},
                 ),
                 **_participant_email_foreach(
                     subject,
                     body,
-                    {"List_participants": ["Succeeded"], **_runtime_config_run_after(include_copilot=True)},
+                    {"List_participants": ["Succeeded"], **_runtime_config_run_after()},
                     prefix,
                     f"triggerOutputs()?['body/_{prefix}_deciderid_value']",
                 ),
@@ -920,7 +887,6 @@ def build_stalled_reminder_clientdata(connection_refs: dict[str, str], prefix: s
             "本文: " + _html_text(f"items('{foreach_name}')?['{prefix}_body']"),
             "停滞条件: 希望期限超過、または提出日時から3日以上経過しています。",
             *_app_link_lines(f"items('{foreach_name}')?['{prefix}_applicationid']"),
-            *_assistant_link_lines(f"items('{foreach_name}')?['{prefix}_name']", f"items('{foreach_name}')?['{prefix}_applicationid']"),
         ],
     )
     teams_body = "<b>判断待ちリマインド</b><br>申請: " + _html_text(name)
@@ -970,7 +936,7 @@ def build_stalled_reminder_clientdata(connection_refs: dict[str, str], prefix: s
                     "type": "If",
                     "expression": stalled_expression,
                     "actions": {
-                        **_notification_runtime_config_actions(prefix, include_copilot=True),
+                        **_notification_runtime_config_actions(prefix),
                         "Get_decider": _get_record_action(
                             "systemusers",
                             f"@items('{foreach_name}')?['_{prefix}_deciderid_value']",
@@ -981,7 +947,7 @@ def build_stalled_reminder_clientdata(connection_refs: dict[str, str], prefix: s
                             "outputs('Get_decider')?['body/internalemailaddress']",
                             subject,
                             body,
-                            {"Get_decider": ["Succeeded"], **_runtime_config_run_after(include_copilot=True)},
+                            {"Get_decider": ["Succeeded"], **_runtime_config_run_after()},
                         ),
                     },
                     "else": {"actions": {}},
@@ -1161,11 +1127,6 @@ def ensure_notification_environment_variables(prefix: str = PREFIX) -> None:
         _environment_variable_schema_name(prefix, APP_BASE_URL_ENVVAR_SUFFIX),
         APP_BASE_URL_ENVVAR_DISPLAY_NAME,
         "通知メールの申請詳細リンクで使用する Code Apps の公開 URL ベース。インポート先環境で設定する。",
-    )
-    ensure_environment_variable_definition(
-        _environment_variable_schema_name(prefix, COPILOT_TEAMS_APP_ID_ENVVAR_SUFFIX),
-        COPILOT_TEAMS_APP_ID_ENVVAR_DISPLAY_NAME,
-        "通知メールの Teams チャットリンクで使用する Copilot Studio Bot の botChannelRegistrationAppId。インポート先環境で設定する。",
     )
 
 

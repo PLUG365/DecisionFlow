@@ -161,7 +161,7 @@ export default function MastersPage() {
         <h2 className="text-xl font-semibold tracking-tight">マスタ管理</h2>
         <p className="text-sm text-muted-foreground">
           {canEditMasters
-            ? "カテゴリを保守します。判断選択肢はフローとチャットで利用する固定値として参照のみ表示します。"
+            ? "カテゴリを保守します。判断選択肢はフローとプラグインが利用する固定値として参照のみ表示します。"
             : "カテゴリと規程を参照できます。編集は管理者に依頼してください。"}
         </p>
       </div>
@@ -198,7 +198,7 @@ export default function MastersPage() {
               data={decisionRows}
               columns={optionColumns}
               title="判断選択肢"
-              description="承認 / 却下 / 差し戻しは固定のシステムマスタです。名称や件数を変更すると、Power Automate フローや Copilot Studio の判断確定処理と整合しなくなります。"
+              description="承認 / 却下 / 差し戻しは固定のシステムマスタです。名称や件数を変更すると、Power Automate フローやプラグインの判定と整合しなくなります。"
             />
           </TabsContent>
         </Tabs>
