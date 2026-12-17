@@ -84,6 +84,16 @@ export function useCurrentSystemUser() {
   };
 }
 
+export function useApplicationCreation(userId: string | null) {
+  return useQuery({
+    queryKey: ["decisionflow", "application-create", userId],
+    queryFn: () => userId ? DataverseService.canCreateApplication(userId) : false,
+    retry: false,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+}
+
 export function useApplications() {
   const query = useDecisionFlowData();
   return { ...query, data: query.data?.applications ?? [] };

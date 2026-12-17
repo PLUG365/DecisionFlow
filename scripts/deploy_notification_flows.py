@@ -684,11 +684,18 @@ def _comment_notifications(connection_refs: dict[str, str], p: str, *, mention: 
     creator = "_createdby_value"
     assigned = f"_{p}_deciderid_value"
     group = f"_{p}_approvalgroupid_value"
-    fields = f"{creator},{assigned},{group},{p}_stage"
+    fields = f"{creator},{assigned},{group},{p}_stage,{p}_name"
     actions = {
+        **_notification_runtime_config_actions(p),
         "Get_message": _get_record_action(
             f"{p}_messages", "@" + trigger,
             f"{p}_messageid,_{p}_applicationid_value,{creator},{p}_kind",
+        ),
+        "Get_author": _get_record_action(
+            "systemusers",
+            f"@{message}{creator}']",
+            "fullname",
+            {"Get_message": ["Succeeded"]},
         ),
     }
     after = {"Get_message": ["Succeeded"]}
@@ -758,15 +765,25 @@ def _comment_notifications(connection_refs: dict[str, str], p: str, *, mention: 
         ]},
     ]}
     # Claim first, never resend automatically on ambiguous Outlook failures.
-    # Only a generic notice leaves Dataverse. No title, body or other recipients.
+    # Comment body (ds_body) never leaves Dataverse; recipients open the app link.
     claim = _update_record_action(f"{p}_commentdeliveries", "", {
         f"{p}_name": f"@toLower(concat({message}{p}_messageid'], '-', {actor}))",
     })
     claim["inputs"]["host"]["operationId"] = "CreateRecord"
     del claim["inputs"]["parameters"]["recordId"]
+    notice_title = "会話でメンションされました" if mention else "会話に新しい投稿があります"
+    subject = f"@{{concat('【DecisionFlow】{notice_title}: ', coalesce({current}{p}_name'], ''))}}"
+    body = _html(
+        notice_title,
+        [
+            f"申請: @{{coalesce({current}{p}_name'], '')}}",
+            "投稿者: @{coalesce(outputs('Get_author')?['body/fullname'], '不明')}",
+            "※ 投稿内容はセキュリティ保護のため記載していません。下のリンクからご確認ください。",
+            *_app_link_lines(app_id),
+        ],
+    )
     send = _send_email_action(
-        "@" + email, "【DecisionFlow】会話に新しい投稿があります",
-        "DecisionFlow で申請の会話をご確認ください。", {"Claim_delivery": ["Succeeded"]},
+        "@" + email, subject, body, {"Claim_delivery": ["Succeeded"]},
     )
     send["inputs"]["retryPolicy"] = {"type": "none"}
     loop["If_can_receive"] = {
@@ -776,7 +793,12 @@ def _comment_notifications(connection_refs: dict[str, str], p: str, *, mention: 
     }
     actions["For_each_recipient"] = {
         "type": "Foreach", "foreach": "@union(body('Valid_recipients'),body('Valid_recipients'))",
-        "actions": loop, "runAfter": {"Valid_recipients": ["Succeeded"]},
+        "actions": loop,
+        "runAfter": {
+            "Valid_recipients": ["Succeeded"],
+            "Get_author": ["Succeeded"],
+            **_runtime_config_run_after(),
+        },
     }
     entity = "mention" if mention else "message"
     triggers = _dataverse_trigger(f"When_{entity}_created", 1, f"{p}_{entity}")

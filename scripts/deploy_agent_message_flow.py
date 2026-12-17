@@ -224,6 +224,17 @@ def build_post_application_message_clientdata() -> str:
     actions["Validate_actor_is_participant"]["expression"]["or"].append(
         {"equals": [f"@empty({group})", False]}
     )
+    actions["Return_forbidden_by_read"] = response_action(
+        _response_body(
+            "forbidden",
+            "この申請を確認する権限がないため、会話に投稿できません。管理者にロールの付与を確認してください。",
+        ),
+        MESSAGE_RESPONSE_PROPERTIES,
+        {"List_application": ["Failed", "TimedOut"]},
+    )
+    actions["Stop_after_Return_forbidden_by_read"] = terminate_action(
+        {"Return_forbidden_by_read": ["Succeeded"]}
+    )
     actions["Return_forbidden_by_server"] = response_action(
         _response_body(
             "forbidden",
@@ -276,6 +287,7 @@ def build_post_application_message_clientdata() -> str:
     participant_params["$filter"] = participant_params["$filter"].replace(
         "@concat('", "@concat('statecode eq 0 and "
     )
+    actions["List_application"]["inputs"]["retryPolicy"] = {"type": "none"}
     actions["Create_message"]["inputs"]["retryPolicy"] = {"type": "none"}
     result = json.loads(clientdata(workflow_definition(actions, triggers)))
     for ref in result["properties"]["connectionReferences"].values():

@@ -27,6 +27,7 @@ interface FormModalProps {
   saveLabel?: string
   cancelLabel?: string
   isSaving?: boolean
+  saveDisabled?: boolean
   waitState?: { visible: boolean; title: string; description?: string }
 }
 
@@ -45,6 +46,7 @@ export function FormModal({
   saveLabel = "保存",
   cancelLabel = "キャンセル",
   isSaving = false,
+  saveDisabled = false,
   waitState,
 }: FormModalProps) {
   const busy = waitState?.visible
@@ -129,7 +131,7 @@ export function FormModal({
                 </Button>
                 <Button
                   onClick={handleSave}
-                  disabled={isSaving}
+                  disabled={isSaving || saveDisabled}
                   className="gap-2"
                 >
                   <Save className="h-4 w-4" aria-hidden="true" />

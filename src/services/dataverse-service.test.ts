@@ -585,6 +585,23 @@ describe("DataverseService.getData", () => {
     createDecisionOption.mockResolvedValue({ success: true, data: {} });
   });
 
+  it.each([true, false])("checks direct and team application create privileges (%s)", async allowed => {
+    const { DataverseService } = await import("./dataverse-service");
+    const id = "00000000-0000-0000-0000-000000000001";
+    getSystemUsers.mockResolvedValueOnce({ success: true, data: allowed ? [{ systemuserid: id }] : [] });
+    expect(await DataverseService.canCreateApplication(id)).toBe(allowed);
+    const { filter } = getSystemUsers.mock.calls[0][0];
+    expect(filter).toContain(`systemuserid eq ${id} and (systemuserroles_association/any`);
+    expect(filter).toContain(" or teammembership_association/any");
+    expect(filter.match(/prvCreateds_application/g)).toHaveLength(2);
+  });
+
+  it("does not grant creation on lookup failure", async () => {
+    const { DataverseService } = await import("./dataverse-service");
+    getSystemUsers.mockRejectedValueOnce(new Error("offline"));
+    await expect(DataverseService.canCreateApplication("user")).rejects.toThrow("offline");
+  });
+
   it("creates startup categories when empty and missing fixed decision options before returning data", async () => {
     getCategories
       .mockResolvedValueOnce({

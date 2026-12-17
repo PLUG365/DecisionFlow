@@ -451,6 +451,19 @@ export const DataverseService = {
     }
   },
 
+  // UI hint only. Dataverse evaluates the actual caller again on every write.
+  async canCreateApplication(userId: string): Promise<boolean> {
+    const create = "roleprivileges_association/any(p:p/name eq 'prvCreateds_application')";
+    const direct = `systemuserroles_association/any(r:r/${create})`;
+    const team = `teammembership_association/any(t:t/teamroles_association/any(r:r/${create}))`;
+    const rows = requireData(await SystemusersService.getAll({
+      select: ["systemuserid"],
+      filter: `systemuserid eq ${userId} and (${direct} or ${team})`,
+      top: 1,
+    }), "canCreateApplication") as SystemUser[];
+    return rows.some(row => row.systemuserid.toLowerCase() === userId.toLowerCase());
+  },
+
   async createApplication(application: CreateApplication) {
     const created = requireData(
       await Ds_applicationsService.create(

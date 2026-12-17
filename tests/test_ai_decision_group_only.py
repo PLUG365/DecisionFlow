@@ -91,6 +91,14 @@ class AgentPostTest(unittest.TestCase):
         self.assertEqual(self.actions["Stop_after_Return_forbidden_by_server"]["runAfter"],
                          {"Return_forbidden_by_server": ["Succeeded"]})
 
+    def test_a_read_refusal_is_reported_not_raised(self):
+        refused = self.actions["Return_forbidden_by_read"]
+        self.assertEqual(refused["runAfter"], {"List_application": ["Failed", "TimedOut"]})
+        self.assertEqual(refused["inputs"]["body"]["status"], "forbidden")
+        self.assertEqual(self.actions["Stop_after_Return_forbidden_by_read"]["runAfter"],
+                         {"Return_forbidden_by_read": ["Succeeded"]})
+        self.assertEqual(self.actions["List_application"]["inputs"]["retryPolicy"], {"type": "none"})
+
     def test_legacy_posts_keep_the_caller_binding(self):
         # Audit 2026-12-16: the caller binding (invoker, EqualUserId, fixed application id) stays.
         data = json.loads(chat.build_post_application_message_clientdata())

@@ -43,6 +43,17 @@ class GroupFlowTests(unittest.TestCase):
                 self.assertEqual(send["runAfter"], {"Claim_delivery": ["Succeeded"]})
                 self.assertEqual(send["inputs"]["retryPolicy"]["type"], "none")
                 self.assertNotIn("ds_body", str(send))
+                self.assertIn("Get_DecisionFlow_App_Base_Url", flow)
+                self.assertIn("Get_author", flow)
+                self.assertIn("ds_name", str(send["inputs"]["parameters"]["emailMessage/Subject"]))
+                body = send["inputs"]["parameters"]["emailMessage/Body"]
+                self.assertIn("<html><body><h2>", body)
+                self.assertIn("Get_author", body)
+                self.assertIn("申請詳細ページ", body)
+                if builder is notice.build_mention_created_clientdata:
+                    self.assertIn("会話でメンションされました", send["inputs"]["parameters"]["emailMessage/Subject"])
+                else:
+                    self.assertIn("会話に新しい投稿があります", send["inputs"]["parameters"]["emailMessage/Subject"])
                 # Membership is rechecked for assigned users too. Only mentions
                 # may target an active group member without an assignment.
                 group_checks = gate["expression"]["and"][-1]["or"][-1]["and"]
