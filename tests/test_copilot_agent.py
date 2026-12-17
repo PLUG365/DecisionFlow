@@ -120,6 +120,13 @@ class AgentPostsThroughTheTopicOnlyTests(unittest.TestCase):
         flow_id = self.flow_dirs[0].removeprefix("post_application_message-")
         self.assertIn(f"flowId: {flow_id}", topic)
 
+    def test_post_failure_never_promises_that_an_uncertain_write_was_not_saved(self):
+        topic = self.topic_yaml.read_text(encoding="utf-8")
+        failure = topic.split("id: sendPostFailed", 1)[1].split("- kind: EndConversation", 1)[0]
+        self.assertIn("Topic.postMessage", failure)
+        self.assertIn("再送する前に", failure)
+        self.assertNotIn("投稿できませんでした", failure)
+
     def test_the_topic_asks_before_posting(self):
         topic = self.topic_yaml.read_text(encoding="utf-8")
         self.assertLess(topic.index("kind: Question"), topic.index("kind: InvokeFlowAction"))

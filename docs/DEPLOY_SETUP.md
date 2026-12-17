@@ -181,9 +181,12 @@ py scripts/register_ai_prompts.py
 > ため）。無いまま進めた場合に何が起きるかは
 > [docs/DEPLOY_SETUP_VERIFICATION.md](DEPLOY_SETUP_VERIFICATION.md#step-8-2-sharepoint-接続参照の循環依存2026-08-21)。
 
-以下の順でデプロイします。
+承認グループを使う新規環境では、[移行手順](MIGRATIONS.md) に沿ってテーブル、ロール、プラグイン、通知の重複防止キーを準備し、以下の順でデプロイします。
+
+> **既存環境の更新には下記の一括手順を使わないでください。** 通知スクリプトは同名フローを削除して作り直すため、既存のフロー ID や実行履歴を維持できません。既存環境では対象の定義・接続参照を読み戻し、差分をレビューしてから対象だけを更新します。更新後に有効状態・接続主体・送信先を確認します。
 
 ```powershell
+$env:DECISIONFLOW_APPROVAL_GROUPS = "1"
 py scripts/deploy_access_flows.py
 py scripts/deploy_notification_flows.py
 py scripts/deploy_ai_decision.py
@@ -201,9 +204,9 @@ py scripts/deploy_resource_description_flow.py
 補足:
 
 - `deploy_access_flows.py` は関係者追加・削除時の Dataverse 共有制御フローを作成します
-- `deploy_notification_flows.py` は申請提出、判断確定、メンション、停滞リマインド通知を作成します
+- `deploy_notification_flows.py` は申請提出、判断確定、コメント、メンション、停滞リマインドの通知を作成します。グループ設定を省略すると従来のメンション通知が生成され、コメント本文の非掲載や受信者の再判定が働きません。
 - `deploy_ai_decision.py` は AI Builder プロンプト連携フローを作成します
-- `deploy_ai_decision.py` は `ds_category.ds_regulationtext` を prompt 入力へ追加し、AI結果は既存の `ds_application` AI列へ最新結果として上書き保存します
+- 提出前の規程確認は保存しません。承認グループ向けの参考判断は [AI 判断の設計](AI_DECISION_GROUP_ONLY.md) に従い、申請本体とは別の `ds_aidecision` に保存します。
 - `deploy_notification_flows.py` の各通知フローはバックグラウンド実行のため、Code Apps 側の `add-flow` は不要です
 - `deploy_access_flows.py` の Revoke フローと `deploy_ai_decision.py` の AI 判断フローは、後続の Code Apps 手順で `npx power-apps add-flow` が必要です
 - `deploy_delegation_flow.py` は担当変更要求フロー `Application_DelegationRequest_OnCreated` を作成します。**`--activate` を付けないと下書きのまま残ります**
@@ -314,7 +317,7 @@ npx power-apps add-flow --flow-id {ApplicationResource_DescribeLink の workflow
 #### 導入・更新後の確認
 
 1. 導入先で各フローの **Run only users** を開き直し、対象者と接続を確認します。投稿フローは、エージェントのアクセスチームだけが表示されていても利用者の登録を確認してください。
-2. 投稿フローの Dataverse 接続は、Power Automate API で `source: Embedded` でも `impersonation.source: invoker` なら本人として実行する設定です。DevTest では `runtimeSource: invoker` だけを書き込んだ状態で本人として投稿できなかったため、再配信後も確認します。
+2. 投稿フローの Dataverse 接続は判断カードと同じく、定義で `runtimeSource: embedded` と `impersonation.source: invoker` を組み合わせます。Power Automate API でも `source: Embedded` と `impersonation.source: invoker` の両方を確認します。DevTest では `runtimeSource: invoker` だけを指定すると本人照会が 401 になりました。エラーを応答して終了した実行も成功と表示されるため、履歴の `Create_message` と `Return_succeeded` まで確認してください。
 3. フロー所有者ではない利用者で、本人の検証用申請を開きます。エージェントから投稿を1回確定し、フローの成功と、作成者が本人の投稿が1件だけ増えたことを確認します。グループ経由の検証では個人への直接付与がない利用者を使います。
 
 実行権限がないと、アプリでは `install` の 403 や接続の 404、エージェントでは実行履歴が残らず `FlowRequestFailure` になることがあります。
@@ -647,6 +650,8 @@ Copilot Studio のテストパネル（または公開済み Teams チャネル�
 3. 関係者追加後に対象申請を閲覧でき、他の関係者が追加した関係者・資料・コメントも見える
 4. 関係者追加時に自動的にメンションがメッセージリストとメンションリストに追加され、追加された本人が既読化できる
 5. コメント投稿とメンション通知が動く（メッセージスレッドにメンション先がバッジ表示される）
+   - 同じ投稿で同じ人が両方の通知対象になる場合、先に配信キーを登録した側だけが送信します。両フローの実行結果が成功、対象者への `Send_comment` の成功が合計1件であることを確認します。
+   - 後から実行された側で `Claim_delivery` が HTTP 412（`0x80060892`）となり、`Validate_duplicate` が成功するのは正常です。ほかのエラーや送信失敗は調査してください。配信キーは送信前に登録されるため、キーの存在だけでは送信成功を確認できません。
 6. 資料タブにアップロード者と日時が表示される
 7. AI 判断更新が実行できる
 8. Copilot Studio で申請概要を問い合わせできる

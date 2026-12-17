@@ -87,14 +87,24 @@ class AgentPostTest(unittest.TestCase):
     def test_a_refusal_by_the_plugin_is_reported_not_raised(self):
         refused = self.actions["Return_forbidden_by_server"]
         self.assertEqual(refused["runAfter"], {"Create_message": ["Failed", "TimedOut"]})
-        self.assertEqual(refused["inputs"]["body"]["status"], "forbidden")
+        body = refused["inputs"]["body"]
+        self.assertIn("outputs('Create_message')?['statusCode']", body["status"])
+        self.assertIn("'403'", body["status"])
+        self.assertIn("'unknown'", body["status"])
+        self.assertIn("再送", body["message"])
+        self.assertEqual(self.actions["Create_message"]["inputs"]["retryPolicy"], {"type": "none"})
         self.assertEqual(self.actions["Stop_after_Return_forbidden_by_server"]["runAfter"],
                          {"Return_forbidden_by_server": ["Succeeded"]})
 
     def test_a_read_refusal_is_reported_not_raised(self):
         refused = self.actions["Return_forbidden_by_read"]
         self.assertEqual(refused["runAfter"], {"List_application": ["Failed", "TimedOut"]})
-        self.assertEqual(refused["inputs"]["body"]["status"], "forbidden")
+        body = refused["inputs"]["body"]
+        self.assertIn("outputs('List_application')?['statusCode']", body["status"])
+        self.assertIn("'403'", body["status"])
+        self.assertIn("'read_failed'", body["status"])
+        self.assertIn("時間をおいて", body["message"])
+        self.assertEqual(body["messageId"], "")
         self.assertEqual(self.actions["Stop_after_Return_forbidden_by_read"]["runAfter"],
                          {"Return_forbidden_by_read": ["Succeeded"]})
         self.assertEqual(self.actions["List_application"]["inputs"]["retryPolicy"], {"type": "none"})
@@ -103,7 +113,10 @@ class AgentPostTest(unittest.TestCase):
         # Audit 2026-12-16: the caller binding (invoker, EqualUserId, fixed application id) stays.
         data = json.loads(chat.build_post_application_message_clientdata())
         refs = data["properties"]["connectionReferences"]
-        self.assertTrue(refs and all(r["runtimeSource"] == "invoker" for r in refs.values()))
+        self.assertEqual(set(refs), {"shared_commondataserviceforapps"})
+        ref = refs["shared_commondataserviceforapps"]
+        self.assertEqual(ref["runtimeSource"], "embedded")
+        self.assertEqual(ref["impersonation"], {"source": "invoker"})
         self.assertIn("EqualUserId", self.actions["List_current_user"]["inputs"]["parameters"]["$filter"])
         user_gate = json.dumps(self.actions["Validate_user_found"]["expression"])
         self.assertIn("actorUpn", user_gate)

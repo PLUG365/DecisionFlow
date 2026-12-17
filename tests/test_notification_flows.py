@@ -22,6 +22,49 @@ def _clientdata(raw: str) -> dict:
 
 
 class NotificationFlowDefinitionTests(unittest.TestCase):
+    def test_escape_at_runtime_not_when_building_flow(self):
+        import html
+        # Evaluate the emitted WDL replace/coalesce subset with real text, including null.
+        expr = flows._html_text("field")
+        self.assertTrue(expr.startswith("@{") and expr.endswith("}"))
+        import re
+        steps = re.findall(r", '([^']*)', '([^']*)'\)", expr)
+        self.assertIn("coalesce(field, '')", expr)
+        for raw in (None, "総務 & 経理 <掲示> '会議室' \"案内\" &lt;\n次行"):
+            result = raw or ""
+            for before, after in steps:
+                result = result.replace(before, after)
+            self.assertEqual(result, html.escape(raw or "", quote=False))
+
+    def test_email_text_and_subject_contexts(self):
+        def messages(node):
+            if isinstance(node, dict):
+                if "emailMessage/Body" in node:
+                    yield node
+                for value in node.values():
+                    yield from messages(value)
+            elif isinstance(node, list):
+                for value in node:
+                    yield from messages(value)
+
+        with patch.object(flows, "_group_mode", return_value=True):
+            for builder, count in (
+                (flows.build_application_submitted_clientdata, 2),
+                (flows.build_decision_created_clientdata, 3),
+                (flows.build_comment_created_clientdata, 2),
+                (flows.build_mention_created_clientdata, 2),
+                (flows.build_stalled_reminder_clientdata, 2),
+            ):
+                with self.subTest(builder=builder.__name__):
+                    sends = list(messages(json.loads(builder(CONNECTION_REFS))))
+                    self.assertTrue(sends)
+                    for params in sends:
+                        body = params["emailMessage/Body"]
+                        self.assertGreaterEqual(body.count("'&amp;'"), count)
+                        self.assertIn("?deepLink=%2Fapplications%2F", body)
+                        self.assertIn("decodeUriComponent('%0D')", params["emailMessage/Subject"])
+                        self.assertIn("decodeUriComponent('%0A')", params["emailMessage/Subject"])
+
     def test_application_submitted_flow_uses_create_or_update_trigger_and_outlook_notifications(self):
         clientdata = _clientdata(flows.build_application_submitted_clientdata(CONNECTION_REFS, "ds"))
         definition = clientdata["properties"]["definition"]

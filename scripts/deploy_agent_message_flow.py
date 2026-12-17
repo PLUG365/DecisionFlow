@@ -81,6 +81,27 @@ def _stop(action_name: str, status: str, message: str) -> dict:
     return return_and_stop(action_name, _response_body(status, message), MESSAGE_RESPONSE_PROPERTIES)
 
 
+def _failure_response(action: str, *, writing: bool) -> dict:
+    # Connectors can return a number, a string, or no HTTP status on timeout.
+    forbidden = f"equals(string(outputs('{action}')?['statusCode']), '403')"
+    if writing:
+        fallback = "unknown"
+        advice = "投稿結果を確認できません。重複を避けるため、再送する前にアプリの会話を確認してください。"
+        denied = "この申請には投稿できません。申請の状態と投稿権限を確認してください。"
+    else:
+        fallback = "read_failed"
+        advice = "申請を取得できませんでした。投稿は行っていません。時間をおいてもう一度お試しください。"
+        denied = "この申請を確認する権限がないため、投稿できません。管理者にご相談ください。"
+    return response_action(
+        _response_body(
+            f"@if({forbidden}, 'forbidden', '{fallback}')",
+            f"@if({forbidden}, '{denied}', '{advice}')",
+        ),
+        MESSAGE_RESPONSE_PROPERTIES,
+        {action: ["Failed", "TimedOut"]},
+    )
+
+
 def build_post_application_message_clientdata() -> str:
     triggers = skills_trigger(
         {
@@ -224,28 +245,14 @@ def build_post_application_message_clientdata() -> str:
     actions["Validate_actor_is_participant"]["expression"]["or"].append(
         {"equals": [f"@empty({group})", False]}
     )
-    actions["Return_forbidden_by_read"] = response_action(
-        _response_body(
-            "forbidden",
-            "この申請を確認する権限がないため、会話に投稿できません。管理者にロールの付与を確認してください。",
-        ),
-        MESSAGE_RESPONSE_PROPERTIES,
-        {"List_application": ["Failed", "TimedOut"]},
-    )
-    actions["Stop_after_Return_forbidden_by_read"] = terminate_action(
-        {"Return_forbidden_by_read": ["Succeeded"]}
-    )
-    actions["Return_forbidden_by_server"] = response_action(
-        _response_body(
-            "forbidden",
-            "この申請には投稿できませんでした。申請の状態か、この申請での立場を確認してください。",
-        ),
-        MESSAGE_RESPONSE_PROPERTIES,
-        {"Create_message": ["Failed", "TimedOut"]},
-    )
-    actions["Stop_after_Return_forbidden_by_server"] = terminate_action(
-        {"Return_forbidden_by_server": ["Succeeded"]}
-    )
+    for action, response in (
+        ("List_current_user", "Return_user_lookup_failure"),
+        ("List_application", "Return_forbidden_by_read"),
+        ("List_actor_participation", "Return_participation_lookup_failure"),
+        ("Create_message", "Return_forbidden_by_server"),
+    ):
+        actions[response] = _failure_response(action, writing=action == "Create_message")
+        actions["Stop_after_" + response] = terminate_action({response: ["Succeeded"]})
 
     # Legacy applications keep the hardening the flow already had: resolve only the signed-in
     # Dataverse user, require the topic's actor to be that user, and bind every later query
@@ -290,8 +297,11 @@ def build_post_application_message_clientdata() -> str:
     actions["List_application"]["inputs"]["retryPolicy"] = {"type": "none"}
     actions["Create_message"]["inputs"]["retryPolicy"] = {"type": "none"}
     result = json.loads(clientdata(workflow_definition(actions, triggers)))
-    for ref in result["properties"]["connectionReferences"].values():
-        ref["runtimeSource"] = "invoker"
+    # Match the decision card flows. runtimeSource alone produced a 401
+    # before the EqualUserId check in the published agent.
+    ref = result["properties"]["connectionReferences"]["shared_commondataserviceforapps"]
+    ref["runtimeSource"] = "embedded"
+    ref["impersonation"] = {"source": "invoker"}
     return json.dumps(result, ensure_ascii=False)
 
 

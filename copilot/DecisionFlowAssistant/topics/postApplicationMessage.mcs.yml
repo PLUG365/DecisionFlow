@@ -103,9 +103,7 @@ beginDialog:
         - kind: SendActivity
           id: sendPostFailed
           activity: |-
-            会話に投稿できませんでした。
-
-            {Coalesce(Topic.postMessage, "詳細を取得できませんでした。")}
+            {Coalesce(Topic.postMessage, "投稿結果を確認できません。再送する前にアプリの会話を確認してください。")}
 
     - kind: EndConversation
       id: endTopic
