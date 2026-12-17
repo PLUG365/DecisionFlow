@@ -190,7 +190,7 @@ beginDialog:
               actions:
                 - kind: SendActivity
                   id: sendSucceeded
-                  activity: 判断を確定しました。案件ステージと通知は Decision_OnCreated で反映されます。
+                  activity: 判断を確定しました。申請の状態と関係者への通知は、まもなく反映されます。
 
             - id: alreadyProcessed
               condition: =Topic.status = "already_processed"

@@ -1,10 +1,12 @@
 import { GroupPicker } from "@/components/group-picker";
+import { closeAction, routeIssue } from "@/lib/application-form";
 import { eligiblePatterns, validateRoute } from "@/lib/approval-groups";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Info, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 import { FormColumns, FormModal, FormSection } from "@/components/form-modal";
+import { RegulationCheckPanel } from "@/components/regulation-check-panel";
 import { ListTable, type TableColumn } from "@/components/list-table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,11 +30,13 @@ import {
   useCategories,
   useCreateApplication,
   useCurrentSystemUser,
+  useApplicationCreation,
   useDeciders,
   useDeleteApplication,
   useDecisionOptions,
   useDecisions,
   useConfirmFinalSubmit,
+  useCheckRegulation,
   useSaveDraft,
   useSystemUsers,
   useUpdateApplication,
@@ -47,6 +51,7 @@ import {
   getApplicationBodyPlaceholder,
   getSelectedCategoryRegulationInfo,
   buildLatestDecisionOptionNameLookup,
+  EMPTY_CATEGORY_REGULATION_MESSAGE,
   normalizeApplicationStage,
   shouldRequireCategoryForSubmission,
   validateApplicationInput,
@@ -64,9 +69,11 @@ import {
   type ApplicationStageValue,
 } from "@/types/decisionflow";
 import { getOperationErrorMessage } from "@/lib/operation-error";
+import type { RegulationCheckView } from "@/lib/ai-decision-input";
 import { useNotification } from "@/hooks/use-notification";
 
 type ApplicationRow = Application & Record<string, unknown>;
+type RegulationCheckState = { key: string; view: RegulationCheckView };
 
 export default function ApplicationsPage() {
   const toast = useNotification();
@@ -78,11 +85,16 @@ export default function ApplicationsPage() {
   const { data: users = [] } = useSystemUsers();
   const { data: deciders = [] } = useDeciders();
   const { systemUserId } = useCurrentSystemUser();
+  const creation = useApplicationCreation(systemUserId);
+  const canCreate = creation.isSuccess && creation.data;
+  const [discardOpen, setDiscardOpen] = useState(false);
   const createApplication = useCreateApplication();
   const updateApplication = useUpdateApplication();
   const deleteApplication = useDeleteApplication();
   const saveDraft = useSaveDraft();
   const confirmFinalSubmit = useConfirmFinalSubmit();
+  const checkRegulation = useCheckRegulation();
+  const [regulationCheck, setRegulationCheck] = useState<RegulationCheckState | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingApplication, setEditingApplication] =
     useState<Application | null>(null);
@@ -316,7 +328,20 @@ export default function ApplicationsPage() {
       label: user.fullname || user.internalemailaddress || "名前なし",
     }));
 
+  const issue = groupForm ? routeIssue(groupId, userOptions, formDeciderId) : null;
+  const initialStage = editingApplication
+    ? normalizeApplicationStage(editingApplication.ds_stage)
+    : ApplicationStage.Draft;
+  const initial = JSON.stringify([
+    editingApplication?._ds_approvalgroupid_value ?? "", editingApplication?.ds_name ?? "",
+    editingApplication?.ds_body ?? "", editingApplication?._ds_categoryid_value ?? "",
+    editingApplication?._ds_deciderid_value ?? "", editingApplication?.ds_duedate?.slice(0, 10) ?? "",
+    applicantSelectableStageValues.includes(initialStage) ? initialStage : ApplicationStage.Submitted,
+  ]);
+  const current = JSON.stringify([groupId, formName, formBody, formCategoryId, formDeciderId, formDueDate, formStage]);
+
   const resetForm = () => {
+    setDiscardOpen(false);
     setEditingApplication(null);
     setGroupId("");
     setFormName("");
@@ -326,15 +351,18 @@ export default function ApplicationsPage() {
     setFormDueDate("");
     setFormStage(ApplicationStage.Draft);
     setIsRegulationDialogOpen(false);
+    setRegulationCheck(null);
   };
 
   const openCreate = () => {
+    if (!canCreate || creation.isFetching) return;
     resetForm();
     setIsFormOpen(true);
   };
 
   const openEdit = (application: Application) => {
     setEditingApplication(application);
+    setRegulationCheck(null);
     setGroupId(application._ds_approvalgroupid_value ?? "");
     setFormName(application.ds_name ?? "");
     setFormBody(application.ds_body ?? "");
@@ -386,6 +414,7 @@ export default function ApplicationsPage() {
   };
 
   const handleSave = () => {
+    if (isSaving || issue || (!editingApplication && !canCreate)) return;
     if (
       editingApplication &&
       !canEditApplication({
@@ -463,6 +492,30 @@ export default function ApplicationsPage() {
     });
   };
 
+  const regulationText = selectedCategoryRegulationInfo?.regulationText;
+  const regulation = regulationText && regulationText !== EMPTY_CATEGORY_REGULATION_MESSAGE ? regulationText : "";
+  const regulationCheckKey = JSON.stringify([formName.trim(), formBody.trim(), formDueDate, formCategoryId, regulation]);
+  const regulationBlockedReason = !formCategoryId
+    ? "申請パターンを選ぶと、規程に沿っているかをAIが確認できます。"
+    : !regulation
+      ? "このパターンには規程が未設定のため、AIの規程確認は使えません。"
+      : !formBody.trim()
+        ? "本文を入力すると、規程に沿っているかをAIが確認できます。"
+        : null;
+
+  const handleCheckRegulation = () => {
+    if (regulationBlockedReason) return;
+    const key = regulationCheckKey;
+    checkRegulation.mutate(
+      { title: formName, body: formBody, dueDate: formDueDate, regulation },
+      {
+        onSuccess: (view) => setRegulationCheck({ key, view }),
+        onError: (error) =>
+          toast.error(getOperationErrorMessage(error, "規程の確認に失敗しました。入力はそのまま残っています。")),
+      },
+    );
+  };
+
   const handleReturnToDraft = (application: Application) => {
     if (
       !canReturnApplicationToDraft({
@@ -507,7 +560,8 @@ export default function ApplicationsPage() {
     createApplication.isPending ||
     updateApplication.isPending ||
     saveDraft.isPending ||
-    confirmFinalSubmit.isPending;
+    confirmFinalSubmit.isPending ||
+    checkRegulation.isPending;
 
   return (
     <div className="space-y-6">
@@ -516,7 +570,7 @@ export default function ApplicationsPage() {
           <h2 className="text-xl font-semibold tracking-tight">申請リスト</h2>
           <p className="text-sm text-muted-foreground">
             {listScope === "mine"
-              ? "自分が起票した申請の作成、確認、関連資料の追加をここから始めます。"
+              ? "自分が起票した申請を確認できます。"
               : "自分が閲覧できる申請をまとめて確認します。編集や削除は自分が起票した申請だけで行えます。"}
           </p>
         </div>
@@ -545,13 +599,21 @@ export default function ApplicationsPage() {
               全体
             </Button>
           </div>
-          <Button onClick={openCreate}>
+          <Button onClick={openCreate} disabled={!canCreate || creation.isFetching}>
             <Plus className="mr-2 h-4 w-4" />
             申請を作成
           </Button>
         </div>
       </div>
 
+      {!canCreate && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {creation.isFetching ? "申請の作成権限を確認しています。"
+            : creation.isError || !systemUserId
+              ? "作成権限を確認できません。ページを再読み込みしてください。"
+              : "申請の作成権限がありません。起票が必要な場合は管理者に申請者ロールを依頼してください。"}
+        </p>
+      )}
       <ListTable
         data={applicationRows as ApplicationRow[]}
         columns={columns}
@@ -577,14 +639,25 @@ export default function ApplicationsPage() {
       <FormModal
         open={isFormOpen}
         onOpenChange={(open) => {
-          setIsFormOpen(open);
-          if (!open) resetForm();
+          if (open || discardOpen) return;
+          const action = closeAction(isSaving, initial, current);
+          if (action === "wait") return;
+          if (action === "confirm") return setDiscardOpen(true);
+          setIsFormOpen(false);
+          resetForm();
         }}
         title={editingApplication ? "申請を編集" : "申請を作成"}
+        description="* 必須"
         maxWidth="3xl"
+        waitState={{
+          visible: checkRegulation.isPending,
+          title: "規程との照合をしています ✨",
+          description: "入力した内容を、選んだパターンの規程と照らし合わせています。このままお待ちください。",
+        }}
         onSave={handleSave}
         saveLabel={formStage === ApplicationStage.Submitted ? "提出" : "下書き保存"}
         isSaving={isSaving}
+        saveDisabled={!!issue || (!editingApplication && !canCreate)}
       >
         <div className="space-y-6 [&_.astryx-selector]:min-h-12 [&_.astryx-selector_button]:text-[16px]! [&_.astryx-selector_span]:text-[16px]!">
           <div className={groupForm ? "grid gap-4 sm:grid-cols-2" : ""}>
@@ -605,12 +678,13 @@ export default function ApplicationsPage() {
                 {groupForm ? "申請パターン" : "カテゴリ"}
                 {shouldRequireCategoryForSubmission(categories) && (
                   <span className="ml-1 text-xs font-normal text-muted-foreground">
-                    ・必須
+                    *
                   </span>
                 )}
               </Label>
               <Combobox
                 options={categoryOptions}
+                accessibleLabel={shouldRequireCategoryForSubmission(categories) ? (groupForm ? "申請パターン（必須）" : "カテゴリ（必須）") : undefined}
                 value={formCategoryId}
                 onValueChange={(value) => {
                   setFormCategoryId(value);
@@ -642,11 +716,12 @@ export default function ApplicationsPage() {
               <Label htmlFor="application-title">
                 タイトル
                 <span className="ml-1 text-xs font-normal text-muted-foreground">
-                  ・必須
+                  *
                 </span>
               </Label>
               <Input
                 id="application-title"
+                aria-required="true"
                 value={formName}
                 onChange={(event) => setFormName(event.target.value)}
                 placeholder="例: 顧客向け提案条件の承認依頼"
@@ -657,7 +732,7 @@ export default function ApplicationsPage() {
                 <Label htmlFor="application-body">
                   申請本文
                   <span className="ml-1 text-xs font-normal text-muted-foreground">
-                    ・必須
+                    *
                   </span>
                 </Label>
                 {canInsertTemplate(formBody, applicationTemplate) && (
@@ -677,6 +752,7 @@ export default function ApplicationsPage() {
               </div>
               <Textarea
                 id="application-body"
+                aria-required="true"
                 value={formBody}
                 onChange={(event) => setFormBody(event.target.value)}
                 rows={7}
@@ -685,17 +761,29 @@ export default function ApplicationsPage() {
             </div>
           </FormSection>
 
+          <RegulationCheckPanel
+            blockedReason={regulationBlockedReason}
+            isPending={checkRegulation.isPending}
+            result={regulationCheck?.view ?? null}
+            isStale={Boolean(regulationCheck) && regulationCheck?.key !== regulationCheckKey}
+            onCheck={handleCheckRegulation}
+          />
+
+          {!editingApplication && !canCreate && <p role="alert">作成権限を確認できないため保存できません。入力内容を控え、管理者にご相談ください。</p>}
           <FormSection title="担当と期限">
             <FormColumns columns={2}>
               <div className="space-y-2">
-                <Label>判断者</Label>
+                <Label>判断者{(groupForm || formStage === ApplicationStage.Submitted) && " *"}</Label>
                 <Combobox
+                  accessibleLabel={groupForm || formStage === ApplicationStage.Submitted ? "判断者（必須）" : "判断者"}
+                  disabled={groupForm && (!groupId || !userOptions.length)}
                   options={userOptions}
                   value={formDeciderId}
                   onValueChange={setFormDeciderId}
                   placeholder="判断者を選択"
                   searchPlaceholder="ユーザーを検索"
                 />
+                {issue && <p role="status" className="text-sm text-destructive">{issue}</p>}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="application-due-date">希望期限</Label>
@@ -763,6 +851,19 @@ export default function ApplicationsPage() {
         </DialogContent>
       </Dialog>
 
+      <ConfirmDialog
+        open={discardOpen}
+        onOpenChange={setDiscardOpen}
+        title="入力内容を破棄しますか？"
+        description="保存していない変更は失われます。"
+        cancelLabel="入力に戻る"
+        confirmLabel="破棄する"
+        variant="destructive"
+        onConfirm={() => {
+          setIsFormOpen(false);
+          resetForm();
+        }}
+      />
       <ConfirmDialog
         open={Boolean(applicationToDelete)}
         onOpenChange={(open) => {

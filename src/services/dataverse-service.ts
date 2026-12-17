@@ -19,10 +19,13 @@ import { isIgnorableParticipantRevokeFailure } from "@/lib/decisionflow-utils";
 import {
   buildAiDecisionBasis,
   buildPromptInputs,
+  buildRegulationCheckInputs,
   computeInputFingerprint,
   parseAiFlowResult,
   selectSimilarCases,
   SIMILAR_CASE_LIMIT,
+  toRegulationCheckView,
+  type RegulationCheckView,
 } from "@/lib/ai-decision-input";
 import { createAiDecision, listAiDecisions } from "./ai-decisions-service";
 import { isPermissionDeniedError } from "@/lib/operation-error";
@@ -448,6 +451,19 @@ export const DataverseService = {
     }
   },
 
+  // UI hint only. Dataverse evaluates the actual caller again on every write.
+  async canCreateApplication(userId: string): Promise<boolean> {
+    const create = "roleprivileges_association/any(p:p/name eq 'prvCreateds_application')";
+    const direct = `systemuserroles_association/any(r:r/${create})`;
+    const team = `teammembership_association/any(t:t/teamroles_association/any(r:r/${create}))`;
+    const rows = requireData(await SystemusersService.getAll({
+      select: ["systemuserid"],
+      filter: `systemuserid eq ${userId} and (${direct} or ${team})`,
+      top: 1,
+    }), "canCreateApplication") as SystemUser[];
+    return rows.some(row => row.systemuserid.toLowerCase() === userId.toLowerCase());
+  },
+
   async createApplication(application: CreateApplication) {
     const created = requireData(
       await Ds_applicationsService.create(
@@ -708,7 +724,7 @@ export const DataverseService = {
       this.getMessages(applicationId),
       this.getResources(applicationId),
       this.getDecisionOptions(),
-      this.getPastGroupApplications(group, applicationId),
+      this.getPastGroupApplications(group, application._ds_categoryid_value, applicationId),
     ]);
     const pastDecisions = await this.getDecisionsFor(pastApplications.map((a) => a.ds_applicationid));
     const similarCases = selectSimilarCases({
@@ -754,11 +770,29 @@ export const DataverseService = {
     });
   },
 
+  /**
+   * 申請者の提出前の規程確認（2026-12-16）。フォームの入力と選んだパターンの規程だけを
+   * AI に渡し、結果は保存せずに返す。Dataverse は読まない・書かない。
+   */
+  async checkRegulation(form: { title: string; body: string; dueDate?: string; regulation: string }): Promise<RegulationCheckView> {
+    if (!form.body.trim() || !form.regulation.trim()) {
+      throw new Error("本文と規程がそろってから確認できます。");
+    }
+    const response = requireData(
+      await Application_GenerateAiDecisionService.Run({ text: JSON.stringify(buildRegulationCheckInputs(form)) }),
+      "checkRegulation",
+    );
+    if (response.ok !== "true") throw new Error("規程の確認に失敗しました。");
+    return toRegulationCheckView(parseAiFlowResult(response.message));
+  },
+
   /** 同じ承認グループの決裁済み申請。読めるものだけが返る（本人の権限）。 */
-  async getPastGroupApplications(groupId: string, excludeId: string): Promise<Application[]> {
+  async getPastGroupApplications(groupId: string, categoryId: string | undefined, excludeId: string): Promise<Application[]> {
+    // Same group and same pattern (category) only; no category means no past knowledge.
+    if (!categoryId || !GUID_PATTERN.test(categoryId)) return [];
     return requireData(
       await Ds_applicationsService.getAll({
-        filter: `_ds_approvalgroupid_value eq ${groupId} and ds_stage eq ${ApplicationStage.Decided} and ds_applicationid ne ${excludeId}`,
+        filter: `_ds_approvalgroupid_value eq ${groupId} and _ds_categoryid_value eq ${categoryId} and ds_stage eq ${ApplicationStage.Decided} and ds_applicationid ne ${excludeId}`,
         orderBy: ["modifiedon desc"],
         top: SIMILAR_CASE_LIMIT,
       }),

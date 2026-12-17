@@ -15,6 +15,7 @@ interface ComboboxProps {
   emptyMessage?: string;
   className?: string;
   disabled?: boolean;
+  accessibleLabel?: string;
 }
 
 export function Combobox({
@@ -26,11 +27,12 @@ export function Combobox({
   emptyMessage = "見つかりませんでした",
   className,
   disabled = false,
+  accessibleLabel,
 }: ComboboxProps) {
   return (
     <div className={cn("min-w-0 w-full", className)}>
       <Selector
-        label={placeholder}
+        label={accessibleLabel ?? placeholder}
         isLabelHidden
         options={options}
         value={value || null}

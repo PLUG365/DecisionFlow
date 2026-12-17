@@ -397,14 +397,59 @@ internal static class Test
             Message(app, lead, 100000000);
             Reject(() => Message(app, outsider, 100000000));
 
-            // Decision cards on grouped applications are not supported in this phase.
+            var identity = Guid.NewGuid();
+            var account = Patch("systemuser", second);
+            account["azureactivedirectoryobjectid"] = identity;
+            account["domainname"] = "test-decider";
+            db.Create(account);
             var card = new Entity("ds_decisioncard");
             card["ds_name"] = "判断カード";
             card["ds_applicationid"] = Ref("ds_application", app);
             Reject(() => Run("Create", card, second));
+            Func<Entity> issue = () => {
+                var item = new Entity("ds_decisioncard");
+                item["ds_applicationid"] = Ref("ds_application", app);
+                item["ds_status"] = new OptionSetValue(100000000);
+                item["ds_cardinstanceid"] = Guid.NewGuid().ToString();
+                item["ds_actoraadobjectid"] = identity.ToString();
+                item["ds_actorupn"] = "test-decider";
+                item["ds_issuedat"] = DateTime.UtcNow;
+                return item;
+            };
+            Reject(() => Run("Create", issue(), lead));
+            Reject(() => Run("Create", issue(), author));
+            var spoof = issue();
+            spoof["ds_actoraadobjectid"] = Guid.NewGuid().ToString();
+            Reject(() => Run("Create", spoof, second));
+            var issued = Run("Create", issue(), second);
+            Check(Row("ds_decisioncard", issued).GetAttributeValue<EntityReference>("ownerid").Id == second);
+            Func<Entity> consume = () => {
+                var patch = Patch("ds_decisioncard", issued);
+                patch["ds_status"] = new OptionSetValue(100000001);
+                patch["ds_consumedat"] = DateTime.UtcNow;
+                return patch;
+            };
+            Reject(() => Run("Update", consume(), lead));
+            Reject(() => Run("Delete", Patch("ds_decisioncard", issued), second));
+            var cardTamper = consume();
+            cardTamper["ds_actorupn"] = "other";
+            Reject(() => Run("Update", cardTamper, second));
+            Run("Update", consume(), second);
+            Reject(() => Run("Update", consume(), second));
+            issued = Run("Create", issue(), second);
+            var supersede = Patch("ds_decisioncard", issued);
+            supersede["ds_status"] = new OptionSetValue(100000002);
+            supersede["ds_supersededat"] = DateTime.UtcNow;
+            Run("Update", supersede, second);
+            Reject(() => Run("Update", consume(), second));
+            issued = Run("Create", issue(), second);
+            var oldCard = Patch("ds_decisioncard", issued);
+            oldCard["createdon"] = DateTime.UtcNow.AddDays(-1);
+            db.Update(oldCard);
 
             // Sending back clears the submitted regulation and withdraws group access.
             var sentBack = Decide(app, second, sendBack);
+            Reject(() => Run("Create", issue(), second));
             var returned = Row("ds_application", app);
             Check(returned.GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Draft);
             Check(returned.GetAttributeValue<string>("ds_regulationsnapshot") == null);
@@ -553,6 +598,7 @@ internal static class Test
 
             // A grouped decision still finalizes normally.
             Submit(app);
+            Reject(() => Run("Update", consume(), second));
 
             // 2026-12-15 decision: no self-approval, even for an applicant who is an approver.
             Member(author);

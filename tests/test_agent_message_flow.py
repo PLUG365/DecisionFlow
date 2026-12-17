@@ -79,8 +79,7 @@ class AgentMessageFlowTests(unittest.TestCase):
             "Validate_body_exists": "Validate_user_found",
             "List_application": "Validate_body_exists",
             "Validate_application_found": "List_application",
-            "Validate_legacy_application": "Validate_application_found",
-            "List_actor_participation": "Validate_legacy_application",
+            "List_actor_participation": "Validate_application_found",
             "Validate_actor_is_participant": "List_actor_participation",
         }
         for action_name, predecessor in expected_chain.items():
@@ -90,6 +89,23 @@ class AgentMessageFlowTests(unittest.TestCase):
                 {predecessor: ["Succeeded"]},
                 f"{action_name} must run after {predecessor}.",
             )
+
+    def test_all_lookup_failures_stop_before_posting(self):
+        for lookup in ("List_current_user", "List_application", "List_actor_participation"):
+            with self.subTest(lookup=lookup):
+                failures = [(key, action) for key, action in self.actions.items()
+                            if action.get("runAfter") == {lookup: ["Failed", "TimedOut"]}]
+                self.assertEqual(len(failures), 1)
+                key, failure = failures[0]
+                self.assertEqual(failure["type"], "Response")
+                body = failure["inputs"]["body"]
+                self.assertEqual(body["messageId"], "")
+                self.assertEqual(body["status"],
+                                 f"@if(equals(string(outputs('{lookup}')?['statusCode']), '403'), 'forbidden', 'read_failed')")
+                self.assertIn("投稿は行っていません", body["message"])
+                stop = self.actions["Stop_after_" + key]
+                self.assertEqual(stop["type"], "Terminate")
+                self.assertEqual(stop["runAfter"], {key: ["Succeeded"]})
 
     def test_participation_accepts_participant_decider_or_creator(self):
         gate = find_action(self.actions, "Validate_actor_is_participant")

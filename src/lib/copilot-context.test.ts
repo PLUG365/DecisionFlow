@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildCopilotMessageWithContext,
+  messageForAgent,
   getCopilotScreenContext,
 } from "./copilot-context";
 
@@ -91,5 +92,25 @@ describe("copilot message with context", () => {
     });
 
     expect(built.endsWith("余白あり")).toBe(true);
+  });
+});
+
+describe("messageForAgent", () => {
+  const detail = { screenLabel: "申請詳細", applicationId: "app-1" };
+
+  it("adds the context on the first message and when the screen changes", () => {
+    const first = messageForAgent("投稿して", detail, undefined);
+    expect(first.text).toContain("[DecisionFlow アプリの文脈]");
+    const other = messageForAgent("一覧", { screenLabel: "申請リスト" }, first.contextKey);
+    expect(other.text).toContain("画面: 申請リスト");
+  });
+
+  it("sends a reply on the same screen as typed, so a confirmation like はい is recognized", () => {
+    const first = messageForAgent("投稿して", detail, undefined);
+    expect(messageForAgent(" はい ", detail, first.contextKey)).toEqual({ text: "はい", contextKey: first.contextKey });
+  });
+
+  it("sends the message as typed without a context", () => {
+    expect(messageForAgent("hello", undefined, "k").text).toBe("hello");
   });
 });

@@ -109,6 +109,7 @@ def _create_record_action(entity_set_name: str, item: dict, run_after: dict | No
         "type": "OpenApiConnection",
         "runAfter": run_after or {},
         "inputs": {
+            "retryPolicy": {"type": "none"},
             "host": _dataverse_host("CreateRecord"),
             "parameters": {
                 "entityName": entity_set_name,
@@ -156,6 +157,7 @@ def _update_record_action(entity_set_name: str, record_id: str, item: dict, run_
         "type": "OpenApiConnection",
         "runAfter": run_after or {},
         "inputs": {
+            "retryPolicy": {"type": "none"},
             "host": _dataverse_host("UpdateRecord"),
             "parameters": {
                 "entityName": entity_set_name,
@@ -284,14 +286,48 @@ def _decider_matches_actor() -> dict:
     }
 
 
-def _actor_card_filter(status: int) -> str:
-    return (
-        f"@if(empty(triggerBody()?['actorAadObjectId']), "
-        f"concat('_{PREFIX}_applicationid_value eq ', triggerBody()?['applicationId'], "
-        f"' and {PREFIX}_actorupn eq ''', triggerBody()?['actorUpn'], ''' and {PREFIX}_status eq {status}'), "
-        f"concat('_{PREFIX}_applicationid_value eq ', triggerBody()?['applicationId'], "
-        f"' and {PREFIX}_actoraadobjectid eq ''', triggerBody()?['actorAadObjectId'], ''' and {PREFIX}_status eq {status}'))"
+_CALLER = "first(outputs('List_current_user')?['body/value'])"
+_APP_ID = f"outputs('Get_application')?['body/{PREFIX}_applicationid']"
+_USER_FILTER = "isdisabled eq false and Microsoft.Dynamics.CRM.EqualUserId(PropertyName='systemuserid')"
+
+
+def _caller_matches_actor() -> dict:
+    # No fallback to a supplied name or an empty identifier.
+    return {"and": [
+        {"equals": ["@length(outputs('List_current_user')?['body/value'])", 1]},
+        {"not": {"equals": ["@coalesce(triggerBody()?['actorAadObjectId'], '')", ""]}},
+        {"equals": [
+            f"@toLower(coalesce({_CALLER}?['azureactivedirectoryobjectid'], ''))",
+            "@toLower(coalesce(triggerBody()?['actorAadObjectId'], ''))",
+        ]},
+    ]}
+
+
+def _submitted_cycle() -> dict:
+    return {"and": [
+        {"equals": [f"@outputs('Get_application')?['body/{PREFIX}_stage']", 100000001]},
+        {"not": {"equals": [f"@empty(outputs('Get_application')?['body/{PREFIX}_submittedat'])", True]}},
+    ]}
+
+
+def _actor_card_filter(status: int, *, current_cycle: bool = False) -> str:
+    cycle = (
+        f", ' and createdon ge ', outputs('Get_application')?['body/{PREFIX}_submittedat']"
+        if current_cycle else ""
     )
+    return (
+        f"@concat('_{PREFIX}_applicationid_value eq ', {_APP_ID}, "
+        f"' and {PREFIX}_actoraadobjectid eq ''', {_CALLER}?['azureactivedirectoryobjectid'], "
+        f"''' and {PREFIX}_status eq {status}'{cycle})"
+    )
+
+
+def _decision_clientdata(actions, trigger, connection_refs):
+    # Only the two card flows opt in. Other generators also import _clientdata.
+    data = json.loads(_clientdata(_workflow_definition(actions, trigger), connection_refs))
+    ref = data["properties"]["connectionReferences"][DATAVERSE_CONNECTOR]
+    ref["impersonation"] = {"source": "invoker"}
+    return json.dumps(data, ensure_ascii=False)
 
 
 def adaptive_card_topic_validation_spike() -> dict:
@@ -326,7 +362,7 @@ def build_issue_decision_card_clientdata(connection_refs: dict[str, str] | None 
     trigger = _skills_trigger(
         {
             "applicationId": _text_input("applicationId", "判断対象の ds_application ID"),
-            "actorAadObjectId": _text_input("actorAadObjectId", "実行者の Entra object ID。取得できない場合は空でよい"),
+            "actorAadObjectId": _text_input("actorAadObjectId", "実行者の Entra object ID。空の場合は拒否"),
             "actorUpn": _text_input("actorUpn", "実行者の UPN またはメールアドレス"),
         },
         ["applicationId", "actorUpn"],
@@ -341,14 +377,14 @@ def build_issue_decision_card_clientdata(connection_refs: dict[str, str] | None 
         },
         "List_current_user": _list_records_action(
             "systemusers",
-            "@if(empty(triggerBody()?['actorAadObjectId']), concat('domainname eq ''', triggerBody()?['actorUpn'], ''''), concat('azureactivedirectoryobjectid eq ', triggerBody()?['actorAadObjectId']))",
+            _USER_FILTER,
             "systemuserid,domainname,internalemailaddress,azureactivedirectoryobjectid",
             {"Compose_cardInstanceId": ["Succeeded"]},
         ),
         "Validate_user_found": {
             "type": "If",
             "runAfter": {"List_current_user": ["Succeeded"]},
-            "expression": {"greater": ["@length(outputs('List_current_user')?['body/value'])", 0]},
+            "expression": _caller_matches_actor(),
             "actions": {},
             "else": {
                 "actions": _return_and_stop(
@@ -361,7 +397,7 @@ def build_issue_decision_card_clientdata(connection_refs: dict[str, str] | None 
         "Get_application": _get_record_action(
             f"{PREFIX}_applications",
             "@triggerBody()?['applicationId']",
-            f"{PREFIX}_stage,_{PREFIX}_deciderid_value",
+            f"{PREFIX}_applicationid,{PREFIX}_stage,{PREFIX}_submittedat,_{PREFIX}_deciderid_value",
             {"Validate_user_found": ["Succeeded"]},
         ),
         "Validate_application_found": _validate_application_found(
@@ -371,7 +407,7 @@ def build_issue_decision_card_clientdata(connection_refs: dict[str, str] | None 
         "Validate_submitted_application": {
             "type": "If",
             "runAfter": {"Validate_application_found": ["Succeeded"]},
-            "expression": {"equals": [f"@outputs('Get_application')?['body/{PREFIX}_stage']", 100000001]},
+            "expression": _submitted_cycle(),
             "actions": {},
             "else": {
                 "actions": _return_and_stop(
@@ -421,11 +457,11 @@ def build_issue_decision_card_clientdata(connection_refs: dict[str, str] | None 
             {
                 f"{PREFIX}_name": "@concat('判断カード - ', triggerBody()?['applicationId'])",
                 f"{PREFIX}_cardinstanceid": "@outputs('Compose_cardInstanceId')",
-                f"{PREFIX}_actoraadobjectid": "@triggerBody()?['actorAadObjectId']",
-                f"{PREFIX}_actorupn": "@triggerBody()?['actorUpn']",
+                f"{PREFIX}_actoraadobjectid": f"@{_CALLER}?['azureactivedirectoryobjectid']",
+                f"{PREFIX}_actorupn": f"@{_CALLER}?['domainname']",
                 f"{PREFIX}_status": 100000000,
                 f"{PREFIX}_issuedat": "@utcNow()",
-                f"{PREFIX}_applicationid@odata.bind": "@concat('/ds_applications(', triggerBody()?['applicationId'], ')')",
+                f"{PREFIX}_applicationid@odata.bind": f"@concat('/ds_applications(', {_APP_ID}, ')')",
             },
             {"Supersede_prior_issued_decisioncards": ["Succeeded"]},
         ),
@@ -435,7 +471,7 @@ def build_issue_decision_card_clientdata(connection_refs: dict[str, str] | None 
             {"Create_decisioncard": ["Succeeded"]},
         ),
     }
-    return _clientdata(_workflow_definition(actions, trigger), connection_refs)
+    return _decision_clientdata(actions, trigger, connection_refs)
 
 
 def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = None) -> str:
@@ -446,7 +482,7 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
             "decisionOption": _text_input("decisionOption", "選択された判断ラベル。承認、却下、差し戻しのいずれか"),
             "rationale": _text_input("rationale", "判断理由"),
             "cardInstanceId": _text_input("cardInstanceId", "issue_decision_card が返したカードインスタンス ID"),
-            "actorAadObjectId": _text_input("actorAadObjectId", "実行者の Entra object ID。取得できない場合は空でよい"),
+            "actorAadObjectId": _text_input("actorAadObjectId", "実行者の Entra object ID。空の場合は拒否"),
             "actorUpn": _text_input("actorUpn", "実行者の UPN またはメールアドレス"),
         },
         ["applicationId", "decisionOption", "rationale", "cardInstanceId", "actorUpn"],
@@ -458,11 +494,11 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
                 f"{PREFIX}_name": "@concat('判断 - ', triggerBody()?['applicationId'])",
                 f"{PREFIX}_rationale": "@triggerBody()?['rationale']",
                 f"{PREFIX}_decidedat": decided_at,
-                f"{PREFIX}_aisuggestionatdecision": f"@outputs('Get_application')?['body/{PREFIX}_aidecisionoptiontext']",
-                f"{PREFIX}_applicationid@odata.bind": "@concat('/ds_applications(', triggerBody()?['applicationId'], ')')",
+                f"{PREFIX}_applicationid@odata.bind": f"@concat('/ds_applications(', {_APP_ID}, ')')",
                 f"{PREFIX}_deciderid@odata.bind": "@concat('/systemusers(', first(outputs('List_current_user')?['body/value'])?['systemuserid'], ')')",
                 f"{PREFIX}_decisionoptionid@odata.bind": "@concat('/ds_decisionoptions(', first(outputs('Get_decision_option')?['body/value'])?['ds_decisionoptionid'], ')')",
             },
+            {"Consume_decisioncard": ["Succeeded"]},
         ),
         "Consume_decisioncard": _update_record_action(
             f"{PREFIX}_decisioncards",
@@ -471,7 +507,14 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
                 f"{PREFIX}_status": 100000001,
                 f"{PREFIX}_consumedat": decided_at,
             },
-            {"Create_decision": ["Succeeded"]},
+        ),
+        "Return_write_uncertain": _response_action(
+            _confirm_response_body(
+                "write_uncertain",
+                "判断結果を確認できませんでした。アプリで最新の判断を確認し、未確定の場合だけ新しいカードを発行してください。",
+            ),
+            CONFIRM_RESPONSE_PROPERTIES,
+            {"Create_decision": ["Failed", "Skipped", "TimedOut"]},
         ),
         "Return_succeeded": _response_action(
             _confirm_response_body(
@@ -481,7 +524,7 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
                 decided_at,
             ),
             CONFIRM_RESPONSE_PROPERTIES,
-            {"Consume_decisioncard": ["Succeeded"]},
+            {"Create_decision": ["Succeeded"]},
         ),
     }
     actions = {
@@ -492,14 +535,14 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
         },
         "List_current_user": _list_records_action(
             "systemusers",
-            "@if(empty(triggerBody()?['actorAadObjectId']), concat('domainname eq ''', triggerBody()?['actorUpn'], ''''), concat('azureactivedirectoryobjectid eq ', triggerBody()?['actorAadObjectId']))",
+            _USER_FILTER,
             "systemuserid,domainname,internalemailaddress,azureactivedirectoryobjectid",
             {"Parse_submit_payload": ["Succeeded"]},
         ),
         "Validate_user_found": {
             "type": "If",
             "runAfter": {"List_current_user": ["Succeeded"]},
-            "expression": {"greater": ["@length(outputs('List_current_user')?['body/value'])", 0]},
+            "expression": _caller_matches_actor(),
             "actions": {},
             "else": {
                 "actions": _return_and_stop(
@@ -510,14 +553,14 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
         },
         "Get_decision_option": _list_records_action(
             f"{PREFIX}_decisionoptions",
-            f"@concat('{PREFIX}_name eq ''', triggerBody()?['decisionOption'], ''' and statecode eq 0 and statuscode eq 1')",
+            f"@concat('{PREFIX}_name eq ''', replace(triggerBody()?['decisionOption'], decodeUriComponent('%27'), decodeUriComponent('%27%27')), ''' and statecode eq 0 and statuscode eq 1')",
             f"{PREFIX}_decisionoptionid,{PREFIX}_name,statecode,statuscode",
             {"Validate_user_found": ["Succeeded"]},
         ),
         "Validate_decision_option_found": {
             "type": "If",
             "runAfter": {"Get_decision_option": ["Succeeded"]},
-            "expression": {"greater": ["@length(outputs('Get_decision_option')?['body/value'])", 0]},
+            "expression": {"equals": ["@length(outputs('Get_decision_option')?['body/value'])", 1]},
             "actions": {},
             "else": {
                 "actions": _return_and_stop(
@@ -529,8 +572,7 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
         "Get_application": _get_record_action(
             f"{PREFIX}_applications",
             "@triggerBody()?['applicationId']",
-            # ds_aidecisionoptiontext は判断確定時に ds_decision へスナップショットするために取得する。
-            f"{PREFIX}_stage,{PREFIX}_submittedat,_{PREFIX}_deciderid_value,{PREFIX}_aidecisionoptiontext",
+            f"{PREFIX}_applicationid,{PREFIX}_stage,{PREFIX}_submittedat,_{PREFIX}_deciderid_value",
             {"Validate_decision_option_found": ["Succeeded"]},
         ),
         # 取得できなかった場合と「取得できたが Submitted でない」場合は原因が違う。
@@ -543,7 +585,7 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
         "Validate_submitted_application": {
             "type": "If",
             "runAfter": {"Validate_application_found": ["Succeeded"]},
-            "expression": {"equals": [f"@outputs('Get_application')?['body/{PREFIX}_stage']", 100000001]},
+            "expression": _submitted_cycle(),
             "actions": {},
             "else": {
                 "actions": _return_and_stop(
@@ -578,7 +620,7 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
         },
         "List_current_issued_decisioncard": _list_records_action(
             f"{PREFIX}_decisioncards",
-            _actor_card_filter(100000000),
+            _actor_card_filter(100000000, current_cycle=True),
             f"{PREFIX}_decisioncardid,{PREFIX}_cardinstanceid,{PREFIX}_status,{PREFIX}_actoraadobjectid,{PREFIX}_actorupn",
             {"Validate_rationale_exists": ["Succeeded"]},
         ),
@@ -587,7 +629,7 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
             "runAfter": {"List_current_issued_decisioncard": ["Succeeded"]},
             "expression": {
                 "and": [
-                    {"greater": ["@length(outputs('List_current_issued_decisioncard')?['body/value'])", 0]},
+                    {"equals": ["@length(outputs('List_current_issued_decisioncard')?['body/value'])", 1]},
                     {
                         "equals": [
                             "@first(outputs('List_current_issued_decisioncard')?['body/value'])?['ds_cardinstanceid']",
@@ -606,7 +648,7 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
         },
         "List_existing_decisions": _list_records_action(
             f"{PREFIX}_decisions",
-            f"@if(empty(outputs('Get_application')?['body/{PREFIX}_submittedat']), concat('_{PREFIX}_applicationid_value eq ', triggerBody()?['applicationId']), concat('_{PREFIX}_applicationid_value eq ', triggerBody()?['applicationId'], ' and {PREFIX}_decidedat ge ', outputs('Get_application')?['body/{PREFIX}_submittedat']))",
+            f"@if(empty(outputs('Get_application')?['body/{PREFIX}_submittedat']), concat('_{PREFIX}_applicationid_value eq ', {_APP_ID}), concat('_{PREFIX}_applicationid_value eq ', {_APP_ID}, ' and {PREFIX}_decidedat ge ', outputs('Get_application')?['body/{PREFIX}_submittedat']))",
             f"{PREFIX}_decisionid,{PREFIX}_decidedat",
             {"Validate_current_issued_card": ["Succeeded"]},
         ),
@@ -623,7 +665,7 @@ def build_confirm_decision_clientdata(connection_refs: dict[str, str] | None = N
             },
         },
     }
-    return _clientdata(_workflow_definition(actions, trigger), connection_refs)
+    return _decision_clientdata(actions, trigger, connection_refs)
 
 
 def adaptive_card_tool_flow_definitions(connection_refs: dict[str, str] | None = None) -> dict[str, dict[str, str]]:
@@ -635,7 +677,7 @@ def adaptive_card_tool_flow_definitions(connection_refs: dict[str, str] | None =
         },
         CONFIRM_DECISION_FLOW_NAME: {
             "name": CONFIRM_DECISION_FLOW_NAME,
-            "description": "Copilot Studio の Adaptive Card submit を検証し、ds_decision を作成して ds_decisioncard を Consumed に更新する。",
+            "description": "本人と提出状態を再検証し、判断カードを使用済みにしてから判断を作成する。",
             "clientdata": build_confirm_decision_clientdata(connection_refs),
         },
     }

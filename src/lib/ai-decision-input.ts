@@ -55,7 +55,11 @@ const time = (value: string | null | undefined) => {
   return Number.isNaN(parsed) ? 0 : parsed;
 };
 
-/** Past knowledge: decided applications of the same approval group, newest first. */
+/**
+ * Past knowledge: decided applications of the same approval group and the same pattern
+ * (category), newest first. No category means no past knowledge; it never widens to the
+ * whole group (2026-12-16 decision, docs/plans/2026-12-16_AI機能の整理.md).
+ */
 export function selectSimilarCases(input: {
   target: Application;
   applications: readonly Application[];
@@ -63,8 +67,9 @@ export function selectSimilarCases(input: {
   decisionOptions: readonly DecisionOption[];
 }): SimilarCase[] {
   const group = normalizeGuid(input.target._ds_approvalgroupid_value);
+  const category = normalizeGuid(input.target._ds_categoryid_value);
   const self = normalizeGuid(input.target.ds_applicationid);
-  if (!group) return [];
+  if (!group || !category) return [];
   const optionName = new Map(input.decisionOptions.map((o) => [normalizeGuid(o.ds_decisionoptionid) ?? "", o.ds_name]));
   const latest = new Map<string, Decision>();
   for (const decision of input.decisions) {
@@ -75,6 +80,7 @@ export function selectSimilarCases(input: {
   return input.applications
     .filter((a) => normalizeGuid(a.ds_applicationid) !== self &&
       normalizeGuid(a._ds_approvalgroupid_value) === group &&
+      normalizeGuid(a._ds_categoryid_value) === category &&
       a.ds_stage === ApplicationStage.Decided)
     .map((a) => {
       const decision = latest.get(normalizeGuid(a.ds_applicationid) ?? "");
@@ -119,13 +125,66 @@ export function buildPromptInputs(input: {
     }))),
     conversation: messages.length === 0 ? "提出時点では会話履歴はありません。" : JSON.stringify(messages),
     similarCases: input.similarCases.length === 0
-      ? "同じ承認グループの決裁済み案件: なし"
-      : `同じ承認グループの決裁済み案件（decision が判断結果、rationale が判断者の理由）: ${JSON.stringify(input.similarCases)}`,
+      ? "同じ承認グループ・同じカテゴリの決裁済み案件: なし"
+      : `同じ承認グループ・同じカテゴリの決裁済み案件（decision が判断結果、rationale が判断者の理由）: ${JSON.stringify(input.similarCases)}`,
     decisionOptions: JSON.stringify(input.decisionOptions.map((o) => ({ name: o.ds_name, description: o.ds_description ?? "" }))),
     categoryRegulation: snapshot
       ? `カテゴリ別レギュレーション: ${snapshot}`
       : "規程未設定。適合判定は行わないでください。",
   };
+}
+
+/**
+ * Applicant's check before submitting (2026-12-16, docs/plans/2026-12-16_AI機能の整理.md).
+ * Only what the applicant typed into the form and the regulation of the pattern they picked:
+ * no other application, conversation, resource or past case ever goes in, and the result is
+ * shown on their screen without being saved. The decision prompt is reused; its "options"
+ * become a compliance scale so it never predicts the decider's judgement.
+ */
+export const REGULATION_CHECK_OPTIONS = ["規程に沿っている", "修正・追記が必要", "判断できない"] as const;
+
+export function buildRegulationCheckInputs(form: {
+  title: string;
+  body: string;
+  dueDate?: string;
+  regulation: string;
+}): PromptInputs {
+  return {
+    applicationId: "",
+    application: [
+      "利用文脈: 申請者向けの提出前の規程確認。判断者の判断を予想しない。判断選択肢は規程への適合度を表す。",
+      "comment には規程に照らした助言を書き、risks には規程の該当箇所ごとに、足りない情報と修正例を書く。",
+      "類似案件・会話・資料は渡していない。それらには触れず、similarCases は空配列で返す。",
+      `タイトル: ${form.title.trim()}`,
+      `本文: ${form.body.trim()}`,
+      `希望期限: ${form.dueDate || "未設定"}`,
+    ].join("\n"),
+    resources: "[]",
+    conversation: "提出前のため会話履歴はありません。",
+    similarCases: "[]",
+    decisionOptions: JSON.stringify(REGULATION_CHECK_OPTIONS.map((name) => ({ name, description: "規程への適合度" }))),
+    categoryRegulation: `カテゴリ別レギュレーション: ${form.regulation.trim()}`,
+  };
+}
+
+export type RegulationCheckView = {
+  verdict: string;
+  comment: string;
+  findings: { category: string; detail: string }[];
+};
+
+export function toRegulationCheckView(result: AiFlowResult): RegulationCheckView {
+  const verdict = REGULATION_CHECK_OPTIONS.find((o) => o === result.recommendedOption.trim()) ?? "判断できない";
+  const findings = result.risks.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const record = item as Record<string, unknown>;
+    const detail = typeof record.detail === "string" ? record.detail.trim() : "";
+    const category = typeof record.category === "string" ? record.category.trim() : "";
+    // 類似案件は渡していないので、AIがそれに触れた指摘は規程の指摘ではない（2026-12-17 DevTest で確認）。
+    if (!detail || /類似(案件|事例)/.test(`${category}${detail}`)) return [];
+    return [{ category, detail }];
+  });
+  return { verdict, comment: result.comment.trim(), findings };
 }
 
 /**

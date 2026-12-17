@@ -181,9 +181,12 @@ py scripts/register_ai_prompts.py
 > ため）。無いまま進めた場合に何が起きるかは
 > [docs/DEPLOY_SETUP_VERIFICATION.md](DEPLOY_SETUP_VERIFICATION.md#step-8-2-sharepoint-接続参照の循環依存2026-08-21)。
 
-以下の順でデプロイします。
+承認グループを使う新規環境では、[移行手順](MIGRATIONS.md) に沿ってテーブル、ロール、プラグイン、通知の重複防止キーを準備し、以下の順でデプロイします。
+
+> **既存環境の更新には下記の一括手順を使わないでください。** 通知スクリプトは同名フローを削除して作り直すため、既存のフロー ID や実行履歴を維持できません。既存環境では対象の定義・接続参照を読み戻し、差分をレビューしてから対象だけを更新します。更新後に有効状態・接続主体・送信先を確認します。
 
 ```powershell
+$env:DECISIONFLOW_APPROVAL_GROUPS = "1"
 py scripts/deploy_access_flows.py
 py scripts/deploy_notification_flows.py
 py scripts/deploy_ai_decision.py
@@ -201,9 +204,9 @@ py scripts/deploy_resource_description_flow.py
 補足:
 
 - `deploy_access_flows.py` は関係者追加・削除時の Dataverse 共有制御フローを作成します
-- `deploy_notification_flows.py` は申請提出、判断確定、メンション、停滞リマインド通知を作成します
+- `deploy_notification_flows.py` は申請提出、判断確定、コメント、メンション、停滞リマインドの通知を作成します。グループ設定を省略すると従来のメンション通知が生成され、コメント本文の非掲載や受信者の再判定が働きません。
 - `deploy_ai_decision.py` は AI Builder プロンプト連携フローを作成します
-- `deploy_ai_decision.py` は `ds_category.ds_regulationtext` を prompt 入力へ追加し、AI結果は既存の `ds_application` AI列へ最新結果として上書き保存します
+- 提出前の規程確認は保存しません。承認グループ向けの参考判断は [AI 判断の設計](AI_DECISION_GROUP_ONLY.md) に従い、申請本体とは別の `ds_aidecision` に保存します。
 - `deploy_notification_flows.py` の各通知フローはバックグラウンド実行のため、Code Apps 側の `add-flow` は不要です
 - `deploy_access_flows.py` の Revoke フローと `deploy_ai_decision.py` の AI 判断フローは、後続の Code Apps 手順で `npx power-apps add-flow` が必要です
 - `deploy_delegation_flow.py` は担当変更要求フロー `Application_DelegationRequest_OnCreated` を作成します。**`--activate` を付けないと下書きのまま残ります**
@@ -289,44 +292,56 @@ npx power-apps add-flow --flow-id {ApplicationResource_DescribeLink の workflow
 `src/generated` は git 管理外で復元が効かないため、フローを外すときは
 `remove-flow --flow-id ...` を使ってください。
 
-### 9-4. Code Apps から呼び出すフローを実行できるようにする
+### 9-4. フロー4本の実行専用ユーザーを設定する
 
 **利用者には2つとも要ります。片方だけでは呼び出せません。**
 
 | 要るもの | 内容 |
 | --- | --- |
 | Dataverse のセキュリティロール | App Opener 相当。`ds_Applicant` / `ds_Decider` / `ds_Admin` が満たす |
-| Power Automate の **Run only users** | 各フローの詳細画面で、DecisionFlow 利用者グループ、または Applicant / Decider を含むグループを追加 |
+| Power Automate の **Run only users** | 各フローの詳細画面で **Edit** を開き、申請者・判断者を含む DecisionFlow 利用者用の Entra セキュリティグループを追加して保存する。申請ごとの承認グループとは別に管理する |
 
 編集権限（Owner）は開発・運用担当者に限定します。
 
 #### 対象フロー
 
-**Code Apps から呼ぶフロー、つまり Power Apps V2 トリガーを持つフローが対象です。**
+| フロー | 呼び出し元 | 「実行専用ユーザーが提供」にする接続 |
+| --- | --- | --- |
+| `Participant_PreDelete_RevokeAccess` | Code Apps | なし |
+| `Application_GenerateAiDecision` | Code Apps | なし |
+| `ApplicationResource_DescribeLink` | Code Apps | SharePoint |
+| `post_application_message` | Copilot Studio の会話投稿トピック | Microsoft Dataverse |
 
-- `Participant_PreDelete_RevokeAccess`
-- `Application_GenerateAiDecision`
-- `ApplicationResource_DescribeLink`
+**実行できる人**と**接続に使う本人の指定**は同じパネルで別々に設定します。投稿フローは Code Apps の `add-flow` には追加しません。
 
-> **フローを追加したときは、トリガーの種別で判断してください。**
-> Power Apps V2 トリガーなら、この一覧に加えて Run only users を設定します。
-> Dataverse トリガー（`OpenApiConnectionWebhook`）、Recurrence、
-> Copilot Studio の `Skills` トリガーは**対象外**です。
->
-> 対象を機械的に確認するには、`workflow` の `clientdata` を引いて
-> `properties.definition.triggers` の `kind` が `PowerAppV2` のものを拾います。
+#### 導入・更新後の確認
 
-設定を忘れると、利用者からの呼び出しが
-`Microsoft.Dynamics.CRM.install` の **403**、または
-`connectivity/apis/shared_logicflows/connections/…` の **404** で失敗します。
+1. 導入先で各フローの **Run only users** を開き直し、対象者と接続を確認します。投稿フローは、エージェントのアクセスチームだけが表示されていても利用者の登録を確認してください。
+2. 投稿フローの Dataverse 接続は判断カードと同じく、定義で `runtimeSource: embedded` と `impersonation.source: invoker` を組み合わせます。Power Automate API でも `source: Embedded` と `impersonation.source: invoker` の両方を確認します。DevTest では `runtimeSource: invoker` だけを指定すると本人照会が 401 になりました。エラーを応答して終了した実行も成功と表示されるため、履歴の `Create_message` と `Return_succeeded` まで確認してください。
+3. フロー所有者ではない利用者で、本人の検証用申請を開きます。エージェントから投稿を1回確定し、フローの成功と、作成者が本人の投稿が1件だけ増えたことを確認します。グループ経由の検証では個人への直接付与がない利用者を使います。
 
-#### 別件として混同しないこと
+実行権限がないと、アプリでは `install` の 403 や接続の 404、エージェントでは実行履歴が残らず `FlowRequestFailure` になることがあります。
 
-**「実行専用ユーザーが接続を提供」（`runtimeSource: invoker`）は別物です。**
-ポータルでは run-only users と同じパネルに出ますが、**利用者の実行権限ではなく
-フロー側の接続属性**で、呼び出した本人の資格で外部サービスを読ませたいフローだけが使います。
-`ApplicationResource_DescribeLink` の SharePoint 接続がこれに当たります
-（設計は [ARCHITECTURE.md](ARCHITECTURE.md) の 8.6）。
+フローを追加するときは、`PowerAppV2` に加え、`Skills` でも本人の接続を使うものを確認します。Dataverse の自動トリガーと定期実行は対象外です。
+
+#### Microsoft 365 Copilot から使うとき
+
+DevTest で確認した挙動（2026-12-17）。
+
+- エージェントが本人の接続を使うフローを呼ぶたびに、「接続して続行する（Microsoft Dataverse）」カードが表示されます。
+- 利用者には「表示されたら **許可** を押す」と案内してください。
+- 初回は、同意の前に判断カードを依頼すると `FlowActionBadRequest` の汎用エラーになり、フローの実行履歴も残りませんでした。
+- 同意し、エージェントを再公開した後は、投稿・判断カード発行・判断確定がすべて本人名義で成功しました。
+- 許可を押さなくても進んだ回もありましたが、実行専用ユーザーをグループに切り替えた後は、許可を押すまで止まりました。**常に許可を押す前提で案内します。**
+- 失敗の原因が同意だったのか再公開だったのかは、切り分けていません。導入時は、未同意の利用者で一度通しで確認します。
+
+#### Entra セキュリティグループで登録したとき
+
+DevTest で確認した挙動（2026-12-17）。
+
+- Run only users にグループを登録すると、Dataverse にそのグループのチーム（グループチーム）が自動で作られ、フローはそのチームに共有されます。
+- **利用者がグループチームに入るのは、次にサインインしたとき**です。サインイン中の利用者は、グループに追加した直後も 20 分以上 `install` の 403 のままでした。
+- すぐに反映するには、管理者がグループチームに `SyncGroupMembersToTeam` を実行します（Dataverse に一度でもアクセスしたことのある利用者だけが対象）。実行後にアプリを再読み込みすると、アプリの AI 規程確認とエージェントの投稿がグループ経由で成功しました。
 
 
 
@@ -554,12 +569,16 @@ Instructions の「申請詳細リンク」セクションが `Get_ApplicationDe
 py scripts/deploy_adaptive_card_decision_confirmation.py
 ```
 
-これで以下 2 本のフローが Power Automate に作成・有効化されます。
+判断機能を使う場合は、9-4 の基本4本に次の2本を追加します。承認グループ付きの申請には、判断カードに対応した承認プラグインが必要です。更新前に権限変更をレビューしてください。
 
-| フロー名              | 役割                                                                                                                                                                        |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `issue_decision_card` | 判断カード発行。実行者が systemuser として解決でき、`ds_application` が `Submitted` で、実行者が割り当て判断者であることを確認したうえで、`ds_decisioncard` を `Issued` で作成し `cardInstanceId` と `status: issued` を返す。検証に落ちたときは行を作らない。実行者が解決できない・判断者でない場合は `forbidden`、提出済みでない場合は `invalid_target` を返す。**不正または不存在の `applicationId` と、判断者が未割当ての申請では status を返さずフローがエラー終了する**（`confirm_decision` と同じ挙動） |
-| `confirm_decision`    | Adaptive Card submit を検証し、`ds_decision` を作成して `ds_decisioncard` を `Consumed` に更新。`status: succeeded / already_processed / forbidden / invalid_target` を返す |
+| フロー | 本人確認と書き込み |
+| --- | --- |
+| `issue_decision_card` | 接続本人とトピックの Entra ID が一致し、提出済み申請の担当判断者である場合に、本人の判断カードを発行する |
+| `confirm_decision` | 本人・担当・提出状態を再確認し、今回の提出に対する未使用カード、選択肢、理由を検証する。カードを使用済みにしてから判断を作成する |
+
+両方の **Run only users** に判断機能の利用者を登録し、Microsoft Dataverse は「実行専用ユーザーが提供」にします。実行権限を付けても、申請ごとの担当は変わりません。管理者の固定接続で代用しないでください。
+
+カードに対応したチャネルで、担当外の拒否と担当本人の成功を確認します。アプリ内のチャットではカードを表示できないため、判断タブを利用します。書き込み結果が不明な場合（`write_uncertain`）はアプリで結果を確認し、未確定の場合だけ再発行します。同じカードを再送しないでください。
 
 入出力契約は [specs/001-confirm-adaptive-card/contracts/adaptive-card-decision-confirmation.md](../specs/001-confirm-adaptive-card/contracts/adaptive-card-decision-confirmation.md) を参照してください。
 
@@ -631,6 +650,8 @@ Copilot Studio のテストパネル（または公開済み Teams チャネル�
 3. 関係者追加後に対象申請を閲覧でき、他の関係者が追加した関係者・資料・コメントも見える
 4. 関係者追加時に自動的にメンションがメッセージリストとメンションリストに追加され、追加された本人が既読化できる
 5. コメント投稿とメンション通知が動く（メッセージスレッドにメンション先がバッジ表示される）
+   - 同じ投稿で同じ人が両方の通知対象になる場合、先に配信キーを登録した側だけが送信します。両フローの実行結果が成功、対象者への `Send_comment` の成功が合計1件であることを確認します。
+   - 後から実行された側で `Claim_delivery` が HTTP 412（`0x80060892`）となり、`Validate_duplicate` が成功するのは正常です。ほかのエラーや送信失敗は調査してください。配信キーは送信前に登録されるため、キーの存在だけでは送信成功を確認できません。
 6. 資料タブにアップロード者と日時が表示される
 7. AI 判断更新が実行できる
 8. Copilot Studio で申請概要を問い合わせできる

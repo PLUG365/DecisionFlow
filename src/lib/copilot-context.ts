@@ -72,3 +72,21 @@ export function buildCopilotMessageWithContext(
     trimmed,
   ].join("\n");
 }
+
+/**
+ * 文脈は「会話の最初」と「画面が変わったとき」だけ付ける（2026-12-16）。
+ * 毎回付けると、トピックの確認質問への返事（「はい」など）が3行の文になり、
+ * 確認として認識されずに取りやめ扱いになる（DevTest のパネルで実測）。
+ * 戻り値の key は送信が成功したときに覚え、次回の比較に使う。
+ */
+export function messageForAgent(
+  message: string,
+  context: CopilotScreenContext | undefined,
+  lastSentContextKey: string | undefined,
+): { text: string; contextKey: string | undefined } {
+  if (!context) return { text: message.trim(), contextKey: lastSentContextKey };
+  const key = JSON.stringify([context.screenLabel, context.applicationId ?? ""]);
+  return key === lastSentContextKey
+    ? { text: message.trim(), contextKey: key }
+    : { text: buildCopilotMessageWithContext(message, context), contextKey: key };
+}

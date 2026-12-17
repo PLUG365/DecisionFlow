@@ -22,8 +22,7 @@ def actions(raw):
 @patch.dict(os.environ, {"DECISIONFLOW_APPROVAL_GROUPS": "1"})
 class GroupFlowTests(unittest.TestCase):
     # The AI flow and the agent post flow moved to tests/test_ai_decision_group_only.py
-    # (2026-12-16): the AI flow no longer reads rows, and agent posts to grouped
-    # applications are refused.
+    # Grouped posts are checked by the plugin under the caller's connection.
 
     def test_notification_revalidates_before_send_and_claims_once(self):
         with patch.object(notice, "ENABLE_TEAMS", True):
@@ -39,10 +38,36 @@ class GroupFlowTests(unittest.TestCase):
                 self.assertEqual(claim["inputs"]["parameters"]["entityName"], "ds_commentdeliveries")
                 self.assertIn("messageid", str(claim))
                 self.assertIn("For_each_recipient", str(claim))
-                send = gate["actions"]["Send_comment"]
-                self.assertEqual(send["runAfter"], {"Claim_delivery": ["Succeeded"]})
+                branch = gate["actions"]["If_claimed"]
+                self.assertEqual(branch["runAfter"], {"Claim_delivery": ["Succeeded", "Failed"]})
+                self.assertEqual(branch["expression"], {
+                    "equals": ["@actions('Claim_delivery')?['status']", "Succeeded"],
+                })
+                send = branch["actions"]["Send_comment"]
+                self.assertEqual(set(branch["else"]["actions"]), {"Validate_duplicate"})
+                duplicate = branch["else"]["actions"]["Validate_duplicate"]
+                self.assertEqual(duplicate["type"], "ParseJson")
+                self.assertEqual(duplicate["inputs"]["content"], {
+                    "status": "@outputs('Claim_delivery')?['statusCode']",
+                    "code": "@outputs('Claim_delivery')?['body']?['error']?['code']",
+                })
+                schema = duplicate["inputs"]["schema"]
+                self.assertEqual(schema["required"], ["status", "code"])
+                self.assertEqual(schema["properties"]["status"]["enum"], [412])
+                self.assertEqual(schema["properties"]["code"]["enum"], ["0x80060892"])
                 self.assertEqual(send["inputs"]["retryPolicy"]["type"], "none")
                 self.assertNotIn("ds_body", str(send))
+                self.assertIn("Get_DecisionFlow_App_Base_Url", flow)
+                self.assertIn("Get_author", flow)
+                self.assertIn("ds_name", str(send["inputs"]["parameters"]["emailMessage/Subject"]))
+                body = send["inputs"]["parameters"]["emailMessage/Body"]
+                self.assertIn("<html><body><h2>", body)
+                self.assertIn("Get_author", body)
+                self.assertIn("申請詳細ページ", body)
+                if builder is notice.build_mention_created_clientdata:
+                    self.assertIn("会話でメンションされました", send["inputs"]["parameters"]["emailMessage/Subject"])
+                else:
+                    self.assertIn("会話に新しい投稿があります", send["inputs"]["parameters"]["emailMessage/Subject"])
                 # Membership is rechecked for assigned users too. Only mentions
                 # may target an active group member without an assignment.
                 group_checks = gate["expression"]["and"][-1]["or"][-1]["and"]

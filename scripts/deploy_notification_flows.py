@@ -301,6 +301,21 @@ def _post_teams_action(message_body: str, run_after: dict | None = None) -> dict
     }
 
 
+def _html_text(expression: str) -> str:
+    """Encode runtime values in HTML text nodes only. Links use URI encoding."""
+    value = f"coalesce({expression}, '')"
+    for char, entity in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;")):
+        value = f"replace({value}, '{char}', '{entity}')"
+    return "@{" + value + "}"
+
+
+def _subject(label: str, expression: str) -> str:
+    value = f"coalesce({expression}, '')"
+    for char in ("%0D", "%0A"):
+        value = f"replace({value}, decodeUriComponent('{char}'), ' ')"
+    return f"【DecisionFlow】{label}: @{{{value}}}"
+
+
 def _html(title: str, lines: list[str]) -> str:
     content = "".join(f"<p>{line}</p>" for line in lines)
     return (
@@ -480,18 +495,19 @@ def _grant_decision_access_to_participants_foreach(prefix: str) -> dict:
 
 
 def build_application_submitted_clientdata(connection_refs: dict[str, str], prefix: str = PREFIX) -> str:
-    subject = "@{concat('【DecisionFlow】申請が提出されました: ', triggerOutputs()?['body/ds_name'])}"
+    name = f"triggerOutputs()?['body/{prefix}_name']"
+    subject = _subject("申請が提出されました", name)
     body = _html(
         "申請が提出されました",
         [
-            "申請: @{triggerOutputs()?['body/ds_name']}",
+            "申請: " + _html_text(name),
             "希望期限: @{coalesce(triggerOutputs()?['body/ds_duedate'],'未設定')}",
-            "本文: @{coalesce(triggerOutputs()?['body/ds_body'],'')}",
+            "本文: " + _html_text(f"triggerOutputs()?['body/{prefix}_body']"),
             *_app_link_lines("triggerOutputs()?['body/ds_applicationid']"),
             *_assistant_link_lines("triggerOutputs()?['body/ds_name']", "triggerOutputs()?['body/ds_applicationid']"),
         ],
     )
-    teams_body = "@{concat('<b>申請が提出されました</b><br>申請: ', triggerOutputs()?['body/ds_name'])}"
+    teams_body = "<b>申請が提出されました</b><br>申請: " + _html_text(name)
     actions = {
         "If_submitted": {
             "type": "If",
@@ -538,17 +554,19 @@ def build_application_submitted_clientdata(connection_refs: dict[str, str], pref
 
 
 def build_decision_created_clientdata(connection_refs: dict[str, str], prefix: str = PREFIX) -> str:
-    subject = "@{concat('【DecisionFlow】判断が確定しました: ', outputs('Get_application')?['body/ds_name'])}"
+    name = f"outputs('Get_application')?['body/{prefix}_name']"
+    option = f"outputs('Get_decision_option')?['body/{prefix}_name']"
+    subject = _subject("判断が確定しました", name)
     body = _html(
         "判断が確定しました",
         [
-            "申請: @{outputs('Get_application')?['body/ds_name']}",
-            "判断: @{outputs('Get_decision_option')?['body/ds_name']}",
-            "理由: @{coalesce(triggerOutputs()?['body/ds_rationale'],'')}",
+            "申請: " + _html_text(name),
+            "判断: " + _html_text(option),
+            "理由: " + _html_text(f"triggerOutputs()?['body/{prefix}_rationale']"),
             *_app_link_lines(f"triggerOutputs()?['body/_{prefix}_applicationid_value']"),
         ],
     )
-    teams_body = "@{concat('<b>判断が確定しました</b><br>申請: ', outputs('Get_application')?['body/ds_name'], '<br>判断: ', outputs('Get_decision_option')?['body/ds_name'])}"
+    teams_body = "<b>判断が確定しました</b><br>申請: " + _html_text(name) + "<br>判断: " + _html_text(option)
     actions = {
         **_notification_runtime_config_actions(prefix),
         "Get_application": _get_record_action(
@@ -684,11 +702,18 @@ def _comment_notifications(connection_refs: dict[str, str], p: str, *, mention: 
     creator = "_createdby_value"
     assigned = f"_{p}_deciderid_value"
     group = f"_{p}_approvalgroupid_value"
-    fields = f"{creator},{assigned},{group},{p}_stage"
+    fields = f"{creator},{assigned},{group},{p}_stage,{p}_name"
     actions = {
+        **_notification_runtime_config_actions(p),
         "Get_message": _get_record_action(
             f"{p}_messages", "@" + trigger,
             f"{p}_messageid,_{p}_applicationid_value,{creator},{p}_kind",
+        ),
+        "Get_author": _get_record_action(
+            "systemusers",
+            f"@{message}{creator}']",
+            "fullname",
+            {"Get_message": ["Succeeded"]},
         ),
     }
     after = {"Get_message": ["Succeeded"]}
@@ -758,25 +783,67 @@ def _comment_notifications(connection_refs: dict[str, str], p: str, *, mention: 
         ]},
     ]}
     # Claim first, never resend automatically on ambiguous Outlook failures.
-    # Only a generic notice leaves Dataverse. No title, body or other recipients.
+    # Comment body (ds_body) never leaves Dataverse; recipients open the app link.
     claim = _update_record_action(f"{p}_commentdeliveries", "", {
         f"{p}_name": f"@toLower(concat({message}{p}_messageid'], '-', {actor}))",
     })
     claim["inputs"]["host"]["operationId"] = "CreateRecord"
     del claim["inputs"]["parameters"]["recordId"]
+    notice_title = "会話でメンションされました" if mention else "会話に新しい投稿があります"
+    name = f"{current}{p}_name']"
+    subject = _subject(notice_title, name)
+    body = _html(
+        notice_title,
+        [
+            "申請: " + _html_text(name),
+            "投稿者: " + _html_text("coalesce(outputs('Get_author')?['body/fullname'], '不明')"),
+            "※ 投稿内容はセキュリティ保護のため記載していません。下のリンクからご確認ください。",
+            *_app_link_lines(app_id),
+        ],
+    )
     send = _send_email_action(
-        "@" + email, "【DecisionFlow】会話に新しい投稿があります",
-        "DecisionFlow で申請の会話をご確認ください。", {"Claim_delivery": ["Succeeded"]},
+        "@" + email, subject, body, {},
     )
     send["inputs"]["retryPolicy"] = {"type": "none"}
+    # Both triggers can claim the same message/recipient. Only the Dataverse
+    # alternate-key collision is handled. Other errors must fail validation.
+    duplicate = {
+        "type": "ParseJson", "runAfter": {},
+        "inputs": {
+            "content": {
+                "status": "@outputs('Claim_delivery')?['statusCode']",
+                "code": "@outputs('Claim_delivery')?['body']?['error']?['code']",
+            },
+            "schema": {
+                "type": "object", "required": ["status", "code"],
+                "properties": {
+                    "status": {"type": "integer", "enum": [412]},
+                    "code": {"type": "string", "enum": ["0x80060892"]},
+                },
+            },
+        },
+    }
     loop["If_can_receive"] = {
         "type": "If", "runAfter": {name: ["Succeeded"] for name in loop},
-        "expression": condition, "actions": {"Claim_delivery": claim, "Send_comment": send},
+        "expression": condition, "actions": {
+            "Claim_delivery": claim,
+            "If_claimed": {
+                "type": "If", "runAfter": {"Claim_delivery": ["Succeeded", "Failed"]},
+                "expression": {"equals": ["@actions('Claim_delivery')?['status']", "Succeeded"]},
+                "actions": {"Send_comment": send},
+                "else": {"actions": {"Validate_duplicate": duplicate}},
+            },
+        },
         "else": {"actions": {}},
     }
     actions["For_each_recipient"] = {
         "type": "Foreach", "foreach": "@union(body('Valid_recipients'),body('Valid_recipients'))",
-        "actions": loop, "runAfter": {"Valid_recipients": ["Succeeded"]},
+        "actions": loop,
+        "runAfter": {
+            "Valid_recipients": ["Succeeded"],
+            "Get_author": ["Succeeded"],
+            **_runtime_config_run_after(),
+        },
     }
     entity = "mention" if mention else "message"
     triggers = _dataverse_trigger(f"When_{entity}_created", 1, f"{p}_{entity}")
@@ -786,16 +853,18 @@ def _comment_notifications(connection_refs: dict[str, str], p: str, *, mention: 
 def build_mention_created_clientdata(connection_refs: dict[str, str], prefix: str = PREFIX) -> str:
     if _group_mode():
         return _comment_notifications(connection_refs, prefix, mention=True)
-    subject = "@{concat('【DecisionFlow】メンションされました: ', outputs('Get_application')?['body/ds_name'])}"
+    name = f"outputs('Get_application')?['body/{prefix}_name']"
+    message = f"outputs('Get_message')?['body/{prefix}_body']"
+    subject = _subject("メンションされました", name)
     body = _html(
         "メンションされました",
         [
-            "申請: @{outputs('Get_application')?['body/ds_name']}",
-            "メッセージ: @{outputs('Get_message')?['body/ds_body']}",
+            "申請: " + _html_text(name),
+            "メッセージ: " + _html_text(message),
             *_app_link_lines(f"outputs('Get_message')?['body/_{prefix}_applicationid_value']"),
         ],
     )
-    teams_body = "@{concat('<b>メンション通知</b><br>申請: ', outputs('Get_application')?['body/ds_name'], '<br>メッセージ: ', outputs('Get_message')?['body/ds_body'])}"
+    teams_body = "<b>メンション通知</b><br>申請: " + _html_text(name) + "<br>メッセージ: " + _html_text(message)
     actions = {
         "If_unread_mention": {
             "type": "If",
@@ -840,20 +909,21 @@ def build_mention_created_clientdata(connection_refs: dict[str, str], prefix: st
 
 def build_stalled_reminder_clientdata(connection_refs: dict[str, str], prefix: str = PREFIX) -> str:
     foreach_name = "For_each_submitted_application"
-    subject = f"@{{concat('【DecisionFlow】判断待ちリマインド: ', items('{foreach_name}')?['{prefix}_name'])}}"
+    name = f"items('{foreach_name}')?['{prefix}_name']"
+    subject = _subject("判断待ちリマインド", name)
     body = _html(
         "判断待ちの申請があります",
         [
-            f"申請: @{{items('{foreach_name}')?['{prefix}_name']}}",
+            "申請: " + _html_text(name),
             f"希望期限: @{{coalesce(items('{foreach_name}')?['{prefix}_duedate'],'未設定')}}",
             f"提出日時: @{{coalesce(items('{foreach_name}')?['{prefix}_submittedat'],'未設定')}}",
-            f"本文: @{{coalesce(items('{foreach_name}')?['{prefix}_body'],'')}}",
+            "本文: " + _html_text(f"items('{foreach_name}')?['{prefix}_body']"),
             "停滞条件: 希望期限超過、または提出日時から3日以上経過しています。",
             *_app_link_lines(f"items('{foreach_name}')?['{prefix}_applicationid']"),
             *_assistant_link_lines(f"items('{foreach_name}')?['{prefix}_name']", f"items('{foreach_name}')?['{prefix}_applicationid']"),
         ],
     )
-    teams_body = f"@{{concat('<b>判断待ちリマインド</b><br>申請: ', items('{foreach_name}')?['{prefix}_name'])}}"
+    teams_body = "<b>判断待ちリマインド</b><br>申請: " + _html_text(name)
     stalled_expression = {
         "and": [
             {"not": {"equals": [f"@items('{foreach_name}')?['_{prefix}_deciderid_value']", None]}},

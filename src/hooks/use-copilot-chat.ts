@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from "react";
 
 import { MicrosoftCopilotStudioService } from "@/generated/services/MicrosoftCopilotStudioService";
 import {
-  buildCopilotMessageWithContext,
+  messageForAgent,
   type CopilotScreenContext,
 } from "@/lib/copilot-context";
 import {
@@ -31,6 +31,8 @@ function newMessageId(): string {
 export function useCopilotChat() {
   // useState だと連続送信で古い conversationId が使われ会話が途切れる。
   const conversationIdRef = useRef<string | undefined>(undefined);
+  // この会話でエージェントへ最後に渡した画面の文脈。
+  const sentContextKeyRef = useRef<string | undefined>(undefined);
   const [messages, setMessages] = useState<CopilotChatMessage[]>([]);
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,12 +51,11 @@ export function useCopilotChat() {
       ]);
 
       try {
+        const outgoing = messageForAgent(message, context, sentContextKeyRef.current);
         const result = await MicrosoftCopilotStudioService.ExecuteCopilotAsyncV2(
           DECISIONFLOW_AGENT_SCHEMA_NAME,
           buildCopilotRequestBody({
-            message: context
-              ? buildCopilotMessageWithContext(message, context)
-              : message,
+            message: outgoing.text,
           }),
           conversationIdRef.current,
         );
@@ -63,6 +64,7 @@ export function useCopilotChat() {
         if (parsed.conversationId) {
           conversationIdRef.current = parsed.conversationId;
         }
+        sentContextKeyRef.current = outgoing.contextKey;
         if (!parsed.text) {
           throw new Error(
             `エージェントから応答本文を取得できませんでした: ${JSON.stringify(result)?.slice(0, 400)}`,
@@ -84,6 +86,7 @@ export function useCopilotChat() {
 
   const reset = useCallback(() => {
     conversationIdRef.current = undefined;
+    sentContextKeyRef.current = undefined;
     setMessages([]);
     setError(null);
   }, []);

@@ -119,7 +119,8 @@ namespace DecisionFlow
         // It only affects how that record's dates are converted, never access.
         const string Zone = "timezoneruleversionnumber";
         static readonly string[] Dates = {
-            "ds_duedate", "ds_submittedat", "ds_aidecisionupdatedat", "ds_addedat", "ds_decidedat"
+            "ds_duedate", "ds_submittedat", "ds_aidecisionupdatedat", "ds_addedat", "ds_decidedat",
+            "ds_issuedat", "ds_consumedat", "ds_supersededat"
         };
 
         // Columns the client chose. Ownership and state stamped on Create are accepted only
@@ -526,6 +527,39 @@ namespace DecisionFlow
             }
         }
 
+        void CheckCard(Entity app, Policy policy)
+        {
+            const int issued = 100000000, consumed = 100000001, superseded = 100000002;
+            Policy.Require(!delete && policy.Decide && Id(app, "createdby") != actor);
+            var submitted = app.GetAttributeValue<DateTime>("ds_submittedat");
+            Policy.Require(submitted != DateTime.MinValue);
+            var account = db.Retrieve("systemuser", actor, new ColumnSet("azureactivedirectoryobjectid", "domainname"));
+            var aad = account.GetAttributeValue<Guid>("azureactivedirectoryobjectid");
+            // Read again after locking the application, including on concurrent consumption.
+            var card = create ? change : Get(table, change.Id);
+            Guid supplied;
+            Policy.Require(aad != Guid.Empty && Guid.TryParse(card.GetAttributeValue<string>("ds_actoraadobjectid"), out supplied)
+                && supplied == aad && Choice(card, "ds_status") == issued);
+            if (create) {
+                Only("ds_name", "ds_applicationid", "ds_cardinstanceid", "ds_status", "ds_issuedat",
+                     "ds_actoraadobjectid", "ds_actorupn");
+                Guid instance;
+                Policy.Require(Guid.TryParse(card.GetAttributeValue<string>("ds_cardinstanceid"), out instance)
+                    && instance != Guid.Empty && !String.IsNullOrWhiteSpace(card.GetAttributeValue<string>("ds_actorupn"))
+                    && String.Equals(card.GetAttributeValue<string>("ds_actorupn"),
+                        account.GetAttributeValue<string>("domainname"), StringComparison.OrdinalIgnoreCase));
+                change["ds_issuedat"] = DateTime.UtcNow;
+                return;
+            }
+            Policy.Require(Id(card, "createdby") == actor && Id(card, "ownerid") == actor &&
+                           Id(card, App + "id") == app.Id);
+            var next = Choice(change, "ds_status");
+            Policy.Require(next == superseded || (next == consumed && card.GetAttributeValue<DateTime>("createdon") >= submitted));
+            var stamp = next == consumed ? "ds_consumedat" : "ds_supersededat";
+            Only("ds_status", stamp);
+            change[stamp] = DateTime.UtcNow;
+        }
+
         void Child()
         {
             var row = create ? change : (before ? Get(table, change.Id) : null);
@@ -554,13 +588,17 @@ namespace DecisionFlow
                 if (before) Policy.Require(ReturningToDraft(current));
                 return;
             }
-            // Copilot/Teams decision cards are not supported for grouped applications yet.
-            Policy.Require(table != "ds_delegationrequest" && table != "ds_decisioncard");
+            Policy.Require(table != "ds_delegationrequest");
             Entity message = table == Mention ? Get(Message, Id(row, Message + "id")) : null;
             var parentId = current.Id;
             var app = before ? Lock(App, parentId) : Get(App, parentId);
             var group = before ? Lock(Group, Id(app, Group + "id")) : Get(Group, Id(app, Group + "id"));
             var policy = Permissions(app, group, actor);
+            // Keep ownership with the decider. Do not enter the generic child sharing path.
+            if (table == "ds_decisioncard") {
+                if (before) CheckCard(app, policy);
+                return;
+            }
             if (before) {
                 Policy.Require(policy.Read);
                 if (delete) {
