@@ -638,39 +638,34 @@ export default function ApplicationDetailPage() {
     });
   };
 
-  const handlePostAiQuestion = (questionText: string) => {
+  const handleUseAiQuestion = (questionText: string) => {
     const body = questionText.trim();
-    if (!body || !id || access?.canPost === false || createMessage.isPending) {
+    if (!body || access?.canPost !== true) {
       return;
     }
-    createMessage.mutate(
-      {
-        ds_name: body.slice(0, 80),
-        ds_body: body,
-        ds_kind: MessageKind.Question,
-        _ds_applicationid_value: id,
-      },
-      {
-        onSuccess: () => toast.success("質問案を会話に投稿しました"),
-        onError: (error) =>
-          toast.error(
-            getOperationErrorMessage(error, "質問案の投稿に失敗しました。"),
-          ),
-      },
+    setMessageBody((prev) =>
+      prev.trim() ? `${prev.trim()}\n\n${body}` : body,
+    );
+    toast.success(
+      "質問案を会話の入力欄に入れました。内容を確認してから投稿してください。",
     );
   };
 
   const handleApplyAiDraft = () => {
     const draft = aiView?.comment?.trim();
     if (!draft) return;
-    decisionDraft.update(draft);
+    decisionDraft.update(
+      rationale.trim() ? `${rationale.trim()}\n\n${draft}` : draft,
+    );
     if (!decisionOptionId && aiView?.optionText) {
       const matched = decisionOptions.find(
         (option) => option.ds_name === aiView.optionText?.trim(),
       );
       if (matched) setDecisionOptionId(matched.ds_decisionoptionid);
     }
-    toast.success("判断理由の下書きを入力欄に入れました");
+    toast.success(
+      "判断理由の下書きを入力欄に入れました。他案件の個別情報が含まれていないか確認してください。",
+    );
   };
 
   const handleCreateMessage = () => {
@@ -1772,6 +1767,9 @@ export default function ApplicationDetailPage() {
                     {/* 道具2: 申請者への質問案 */}
                     <div className="space-y-2">
                       <p className="font-semibold">2. 申請者への質問案</p>
+                      <p className="text-xs text-muted-foreground">
+                        会話の入力欄へ転記されます。他案件の個別情報が含まれていないか確認してから投稿してください。
+                      </p>
                       {aiDecisionBasis.questionDrafts.length > 0 ? (
                         <ul className="space-y-2">
                           {aiDecisionBasis.questionDrafts.map((question, idx) => (
@@ -1782,16 +1780,15 @@ export default function ApplicationDetailPage() {
                               <p className="min-w-0 flex-1 whitespace-pre-wrap text-foreground">
                                 {question}
                               </p>
-                              {access?.canPost !== false && (
+                              {access?.canPost === true && (
                                 <Button
                                   type="button"
                                   size="sm"
                                   variant="outline"
                                   className="shrink-0"
-                                  disabled={createMessage.isPending}
-                                  onClick={() => handlePostAiQuestion(question)}
+                                  onClick={() => handleUseAiQuestion(question)}
                                 >
-                                  会話に投稿
+                                  会話入力欄に入れる
                                 </Button>
                               )}
                             </li>

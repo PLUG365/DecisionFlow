@@ -28,7 +28,7 @@ class TestCopilotV2Agent(unittest.TestCase):
         self.assertEqual(cfg["recognizer"]["$kind"], "CLICopilotRecognizer")
         self.assertNotIn("model", cfg["agentSettings"])
         self.assertTrue(cfg["agentSettings"]["customFlag"])
-        self.assertTrue(cfg["agentSettings"]["enableMemory"])
+        self.assertFalse(cfg["agentSettings"]["enableMemory"])
         self.assertEqual(
             cfg["agentSettings"]["instructions"]["segments"][0]["value"],
             "指示文",

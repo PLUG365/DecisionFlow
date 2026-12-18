@@ -38,8 +38,14 @@ WRITE_TOOL_KEYWORDS = (
     "delete_record",
     "upsert",
     "write",
+    "patch",
+    "remove",
+    "assign",
+    "set_",
+    "execute",
     "confirm_decision",
     "post_application_message",
+    "issue_decision_card",
 )
 
 
@@ -74,7 +80,8 @@ def build_bot_configuration(
         "$kind": "Instructions",
         "segments": [{"$kind": "StaticSegment", "value": instructions}],
     }
-    agent_settings["enableMemory"] = True
+    # 承認グループ離脱後の記憶残存やセッション横断の汚染を防ぐためメモリは無効化する（2026-12-18 監査対応）
+    agent_settings["enableMemory"] = False
     # モデルは Auto（キー省略でプラットフォーム標準に任せる）
     agent_settings.pop("model", None)
     if greeting:

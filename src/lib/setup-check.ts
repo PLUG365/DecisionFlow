@@ -129,7 +129,9 @@ export function evaluateSetupChecks(input: {
       id: "ai-probe",
       title: "AI 呼び出し（Application_GenerateAiDecision）",
       status: "ok",
-      summary: `正常に応答しました（${sec} 秒）。`,
+      summary: `管理者権限で正常に応答しました（${sec} 秒）。`,
+      actionHint:
+        "管理者ロールでは実行専用ユーザー設定漏れを見逃すことがあります。一般ロール（ds_Applicant / ds_Decider）のユーザーでも実行できるか実機で確認してください。",
     });
   } else if (input.aiProbe.state === "running") {
     items.push({
@@ -147,8 +149,8 @@ export function evaluateSetupChecks(input: {
         ? "アクセス拒否（403）で失敗しました。"
         : `呼び出しに失敗しました: ${input.aiProbe.message}`,
       actionHint: input.aiProbe.isForbidden
-        ? "Power Automate のフロー「Application_GenerateAiDecision」で、実行専用ユーザーに利用者ロール・チームを付与し、接続が有効か確認してください。"
-        : "フローの有効状態と AI Builder プロンプト（DecisionRecommendation）の接続を確認してください。",
+        ? "Power Automate のフロー「Application_GenerateAiDecision」の実行専用ユーザー設定、および環境の AI Builder クレジット・ライセンス割当を確認してください。"
+        : "フローの有効状態、AI Builder プロンプト（DecisionRecommendation）の接続、クレジット残高を確認してください。",
     });
   } else {
     items.push({
