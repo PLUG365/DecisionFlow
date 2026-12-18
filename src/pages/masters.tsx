@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Users } from "lucide-react";
 
 import { GroupAdmin } from "@/components/group-admin";
+import { SetupCheckPanel } from "@/components/setup-check-panel";
 import {
   CategoryAdmin,
   type CategoryDraft,
@@ -42,6 +43,7 @@ import {
 import { validateCategoryRegulationInput } from "@/lib/decisionflow-utils";
 import { isFixedDecisionOptionName } from "@/lib/decision-options";
 import { getOperationErrorMessage } from "@/lib/operation-error";
+import { countSetupErrors, evaluateSetupChecks } from "@/lib/setup-check";
 import { useNotification } from "@/hooks/use-notification";
 
 type MasterRow = Record<string, unknown> & { id: string };
@@ -88,6 +90,21 @@ export default function MastersPage() {
   );
   const canDeleteSelectedGroup = !!isAdmin && !!selectedGroup;
   const canEditAnyGroup = !!isAdmin || myGroups.length > 0;
+  const setupErrorCount = useMemo(
+    () =>
+      isAdmin
+        ? countSetupErrors(
+            evaluateSetupChecks({
+              isAdmin: true,
+              decisionOptions,
+              approvalGroups,
+              categories,
+              aiProbe: { state: "idle" },
+            }),
+          )
+        : 0,
+    [isAdmin, decisionOptions, approvalGroups, categories],
+  );
 
   const categoryItems: CategoryItem[] = useMemo(() => {
     if (!selectedGroupId) return [];
@@ -240,6 +257,13 @@ export default function MastersPage() {
           <TabsList>
             <TabsTrigger value="categories">カテゴリ</TabsTrigger>
             <TabsTrigger value="decisions">判断選択肢</TabsTrigger>
+            {isAdmin && (
+              <TabsTrigger value="setup">
+                {setupErrorCount > 0
+                  ? `導入チェック（要対応 ${setupErrorCount}）`
+                  : "導入チェック"}
+              </TabsTrigger>
+            )}
           </TabsList>
           <TabsContent value="categories" className="space-y-4">
             <Card>
@@ -350,6 +374,16 @@ export default function MastersPage() {
               description="承認 / 却下 / 差し戻しは固定のシステムマスタです。名称や件数を変更すると、Power Automate フローやプラグインの判定と整合しなくなります。"
             />
           </TabsContent>
+          {isAdmin && (
+            <TabsContent value="setup">
+              <SetupCheckPanel
+                isAdmin={!!isAdmin}
+                decisionOptions={decisionOptions}
+                approvalGroups={approvalGroups}
+                categories={categories}
+              />
+            </TabsContent>
+          )}
         </Tabs>
       </div>
     </div>

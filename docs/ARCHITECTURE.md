@@ -715,28 +715,36 @@ Graph の `shares` は `Prefer: redeemSharingLink` でリンクを引き換え�
 本人が未受諾のリンクが読めないのは**正しい挙動**で、直す対象ではない。
 UI は「失敗しました」ではなく「まだ開けません」と伝える。
 
-### 8.7 別テナントへのソリューション移送
+### 8.7 別テナントへのソリューション移送（2026-12-18 改訂）
 
-| 項目                              | ソリューション移送 | 備考                                             |
-| --------------------------------- | ------------------ | ------------------------------------------------ |
-| セキュリティロール定義            | ✅                 | 権限マトリクスごと移送される                     |
-| テーブル・列・リレーション        | ✅                 | 標準                                             |
-| Code Apps / フロー               | ✅                 | 標準                                             |
-| 接続参照（Connection Reference）  | ✅ 定義のみ        | 接続実体は移送先で再作成                         |
-| 環境変数（Environment Variables） | ✅                 | 値は移送先で上書き（環境固有値はここに切り出す） |
-| ロールとユーザーの紐付け          | ❌                 | テナント固有のユーザー ID。再割当が必要          |
-| Dataverse グループチーム          | ❌                 | M365 グループ Object ID がテナント固有           |
-| M365 グループ自体                 | ❌                 | Dataverse 管理外。Graph API or Teams で別途作成  |
-| Share API による行レベル付与      | ❌                 | データ層のため対象外                             |
-| **AI Builder プロンプト**         | ✅ 実測では再作成不要 | `ResourceDescription`（code interpreter 付き）はプラットフォーム発行の署名（geography / cluster が焼き込まれる）を持つため理論上は移送先での再作成が必要とされていたが、2026-08-20 に MinoDev2（作成元）→ MinoDev（別テナント）へ管理対象ソリューションでエクスポート・インポートし、**プロンプトを作り直さずに** 資料の説明生成（G13）が動作することを実機確認した。プロンプト作成自体は引き続き UI 限定（`docs/DEPLOY_SETUP.md` 8-1）。別 geography／別クラスタへの移送では未検証 |
-| 利用者ごとの SharePoint 接続      | ❌                 | `invoker` で動くため、**利用者それぞれが自分の接続を作る**必要がある |
+2026-12-18 に DevTest で `DecisionSupport` の Managed Solution エクスポート（`ExportSolution`）を実施し、テーブル・ロール・フロー・AI Builder プロンプト・C# 同期プラグイン（アセンブリ＋66ステップ）・Code App・新ハーネスエージェント（`ds_decisionflow_v2`）が一括同梱されることを確認済み。
 
-**移送手順（推奨）**:
+| 項目 | ソリューション移送 | 備考 |
+| --- | --- | --- |
+| テーブル・列・リレーション（15表） | ✅ | 標準（`ds_decisioncard` は 2026-12-18 撤去済み） |
+| セキュリティロール定義（`ds_Applicant` / `ds_Decider` / `ds_Admin`） | ✅ | 権限マトリクスごと移送される（常に承認グループ方式） |
+| **C# 同期プラグイン（`DecisionFlow.Approval`＋66ステップ）** | ✅ | ComponentType 91 / 92 として同梱。署名鍵 `.snk` は Git 外で安全に保管し、同一公開キートークンで更新する |
+| Code App / Power Automate フロー | ✅ | 接続参照の定義まで同梱。接続実体は移送先で紐付け |
+| **AI Builder プロンプト（3本）** | ✅ 実測では再作成不要 | 2026-08-20 に別テナント移送で実機確認済み。別 geography／別クラスタは要確認 |
+| **新ハーネスエージェント（`ds_decisionflow_v2`）** | ✅ 本体・指示・プロンプト同梱 | `cliagent-1.0.0`（トピックなし）。本人接続の Dataverse MCP ツール追加と Teams / M365 Copilot 公開は移送先で実施。未公開でもアプリ本体は動作する |
+| 接続参照（Connection Reference） | ✅ 定義のみ | 接続実体は移送先で再作成・紐付け |
+| 環境変数（`ds_DecisionFlowAppBaseUrl`） | ✅ 定義のみ | 移送先のアプリ URL（末尾スラッシュなし）を設定 |
+| フローの実行専用ユーザー（Run-only users） | ❌ | `Application_GenerateAiDecision` 等に利用者ロール／チームを付与（未設定時はアプリから 403） |
+| ロール割り当て・利用者設定 | ❌ | テナント固有のユーザー ID。`Basic User`＋`ds_Applicant` / `ds_Decider` / `ds_Admin` を割り当て |
+| 承認グループ・カテゴリ・判断選択肢（データ） | ❌ | データ層。管理者が初回ログインすると判断選択肢3件が自動作成され、承認グループを作成するとプラグインが標準5カテゴリを自動生成する |
+| グループ別アクセスチーム（行レベル共有） | ❌ | 承認グループ作成時にプラグインが自動作成・同期するため手動作成不要 |
+| 利用者ごとの SharePoint 接続 | ❌ | `invoker` で動くため、利用者それぞれが初回利用時に接続同意する |
 
-1. 開発テナントから **Managed Solution** でエクスポート
-2. 本番テナントにインポート
-3. M365 グループ `DecisionFlow-Deciders` を新テナントで作成（Teams UI 推奨）
-4. Power Platform 管理センターで Dataverse グループチームを手動作成し、`DecisionFlow-Deciders` に紐付ける
-5. 作成した Dataverse グループチームに `ds_Decider` ロールを手動付与する
-6. Power Automate 接続を再作成（Dataverse / Outlook / Teams）
-7. Code Apps の `power.config.json` を `npx power-apps init` で再生成
+**移送手順（2026-12-18 実測ベース）**:
+
+1. 開発環境から `DecisionSupport` を **Managed Solution** でエクスポートする（アセンブリ ComponentType=91、66ステップ ComponentType=92、新エージェント `ds_decisionflow_v2` が含まれていることを確認）。
+2. 移送先環境へソリューションをインポートし、接続参照（Dataverse / Outlook / Teams / SharePoint）の接続を紐付ける。
+3. 環境変数 `ds_DecisionFlowAppBaseUrl` に、移送先で公開された Code App の URL（末尾スラッシュなし）を設定する。
+4. Power Automate でフローがすべて有効になっていることを確認し、`Application_GenerateAiDecision` / `ApplicationResource_DescribeLink` / `Participant_PreDelete_RevokeAccess` の実行専用ユーザーに利用者（または全体チーム）を付与する。
+5. Power Platform 管理センターで、管理者に `ds_Admin`（＋`Basic User`）、利用者に `ds_Applicant` / `ds_Decider`（＋`Basic User`）を割り当てる。
+6. 管理者が DecisionFlow アプリを開き、**「マスタ管理」→「導入チェック」タブ**を確認する：
+   - 管理者ロール・判断選択肢（自動生成）が `OK` であることを確認。
+   - 「承認グループ」から最初の承認グループを作成（作成時にプラグインがアクセスチームと標準5カテゴリを自動生成する）。
+   - 「AI接続を確認」ボタンを押し、疎通が `OK`（403 でないこと）を確認。
+7. （任意・第2の入口）Copilot Studio で `DecisionFlow アシスタント`（`ds_decisionflow_v2`）を開き、**本人接続の Dataverse MCP ツール（読み取り専用操作のみ）** を追加して保存・公開し、Teams / Microsoft 365 Copilot チャネルを有効化する。
+8. 試験ユーザー本人のサインインで、自グループの申請・カテゴリ編集と、他グループの申請・カテゴリが見えない／書けないことを最終確認する。
