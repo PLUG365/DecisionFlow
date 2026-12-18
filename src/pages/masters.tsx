@@ -245,27 +245,25 @@ export default function MastersPage() {
               : "各承認グループのカテゴリと規程を参照できます。編集は各グループの承認者または管理者が行えます。"}
         </p>
       </div>
-      <div
-        className={
-          isAdmin
-            ? "grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] gap-6 items-start"
-            : "space-y-6"
-        }
-      >
-        {isAdmin && <GroupAdmin />}
-        <Tabs defaultValue="categories" className="min-w-0">
-          <TabsList>
-            <TabsTrigger value="categories">カテゴリ</TabsTrigger>
-            <TabsTrigger value="decisions">判断選択肢</TabsTrigger>
-            {isAdmin && (
-              <TabsTrigger value="setup">
-                {setupErrorCount > 0
-                  ? `導入チェック（要対応 ${setupErrorCount}）`
-                  : "導入チェック"}
-              </TabsTrigger>
-            )}
-          </TabsList>
-          <TabsContent value="categories" className="space-y-4">
+      <Tabs defaultValue={isAdmin ? "groups" : "categories"} className="min-w-0">
+        <TabsList>
+          {isAdmin && <TabsTrigger value="groups">承認グループ</TabsTrigger>}
+          <TabsTrigger value="categories">カテゴリ</TabsTrigger>
+          <TabsTrigger value="decisions">判断選択肢</TabsTrigger>
+          {isAdmin && (
+            <TabsTrigger value="setup">
+              {setupErrorCount > 0
+                ? `導入チェック（要対応 ${setupErrorCount}）`
+                : "導入チェック"}
+            </TabsTrigger>
+          )}
+        </TabsList>
+        {isAdmin && (
+          <TabsContent value="groups">
+            <GroupAdmin />
+          </TabsContent>
+        )}
+        <TabsContent value="categories" className="space-y-4">
             <Card>
               <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="space-y-1">
@@ -384,8 +382,7 @@ export default function MastersPage() {
               />
             </TabsContent>
           )}
-        </Tabs>
-      </div>
+      </Tabs>
     </div>
   );
 }
