@@ -7,16 +7,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-AGENT_OUTPUT_SCHEMA = json.loads(
-    (
-        ROOT
-        / "artifacts"
-        / "agent-flows"
-        / "DecisionFlow_Phase3_AgentNode_Harness"
-        / "decision-output.schema.json"
-    ).read_text(encoding="utf-8")
-)
-
 import deploy_ai_decision as ai_decision  # noqa: E402
 import migrate_cleanup_old_ai_summary as old_ai_summary_cleanup  # noqa: E402
 import setup_dataverse as setup_dataverse  # noqa: E402
@@ -121,27 +111,6 @@ class AiDecisionPromptDefinitionTests(unittest.TestCase):
         self.assertIsInstance(example_risk, dict)
         self.assertIn("detail", example_risk)
 
-    def test_agent_output_schema_matches_ai_builder_contract_and_is_strict(self):
-        ai_properties = ai_decision.AI_OUTPUT_DEFINITION["jsonSchema"]["properties"]
-        agent_properties = AGENT_OUTPUT_SCHEMA["properties"]
-
-        self.assertEqual(set(agent_properties), set(ai_properties))
-        self.assertEqual(set(AGENT_OUTPUT_SCHEMA["required"]), set(ai_properties))
-        self.assertFalse(AGENT_OUTPUT_SCHEMA["additionalProperties"])
-
-        for collection, required_fields in (
-            ("risks", {"category", "detail"}),
-            ("similarCases", {"title", "decision", "reason"}),
-        ):
-            agent_items = agent_properties[collection]["items"]
-            ai_items = ai_properties[collection]["items"]
-            self.assertEqual(
-                set(agent_items["properties"]),
-                set(ai_items["properties"]),
-            )
-            self.assertEqual(set(agent_items["required"]), required_fields)
-            self.assertFalse(agent_items["additionalProperties"])
-
     def test_flow_uses_powerapp_v2_trigger_and_ai_builder_action(self):
         clientdata = json.loads(
             ai_decision.build_ai_decision_flow_clientdata(
@@ -174,7 +143,7 @@ class AiDecisionPromptDefinitionTests(unittest.TestCase):
         self.assertIn("structuredOutput/recommendation/recommendationReason", result["comment"])
         self.assertNotIn("Update_application_ai_decision", definition["actions"])
 
-    def test_flow_does_not_create_regulation_history_or_snapshot_fields(self):
+    def test_flow_does_not_create_regulation_history_fields(self):
         application_table = next(
             table
             for table in setup_dataverse.TABLES
@@ -183,18 +152,7 @@ class AiDecisionPromptDefinitionTests(unittest.TestCase):
         columns = {column["logical"] for column in application_table["columns"]}
 
         self.assertNotIn("ds_regulationhistory", columns)
-        self.assertNotIn("ds_regulationsnapshot", columns)
         self.assertNotIn("ds_regulationtextsnapshot", columns)
-
-    def test_default_categories_include_regulation_text_seed(self):
-        categories = setup_dataverse.DEFAULT_CATEGORIES
-
-        self.assertEqual(len(categories), 5)
-        self.assertEqual(categories[0][0], "顧客案件")
-        self.assertIn("顧客影響", categories[0][3])
-        for category in categories:
-            self.assertTrue(category[3].strip())
-            self.assertIn("確認", category[3])
 
 
 if __name__ == "__main__":

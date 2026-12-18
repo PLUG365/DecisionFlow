@@ -90,8 +90,38 @@ describe("parseAiDecisionBasis", () => {
     const result = parseAiDecisionBasis("類似案件は見つかりませんでした。");
 
     expect(result.risks).toEqual([]);
+    expect(result.regulationChecks).toEqual([]);
+    expect(result.questionDrafts).toEqual([]);
+    expect(result.otherRisks).toEqual([]);
     expect(result.similarCases).toEqual([]);
     expect(result.rawText).toBe("類似案件は見つかりませんでした。");
+  });
+
+  it("extracts regulation checks, question drafts, and other risks separately", () => {
+    const result = parseAiDecisionBasis(
+      JSON.stringify({
+        risks: [
+          { category: "規程[充足] 金額上限", detail: "本文に3万円以内と明記されています。" },
+          { category: "規程[不足] 相見積もり", detail: "2社以上の見積もりが添付されていません。" },
+          { category: "規程[不明] 納期", detail: "納期の記載がなく判断できません。" },
+          { category: "質問案", detail: "相見積もり2社分の金額と納期を教えてください。" },
+          { category: "スケジュール", detail: "希望期限まで残り2日です。" },
+        ],
+        similarCases: [],
+      }),
+    );
+
+    expect(result.regulationChecks).toEqual([
+      { status: "met", label: "金額上限", detail: "本文に3万円以内と明記されています。" },
+      { status: "missing", label: "相見積もり", detail: "2社以上の見積もりが添付されていません。" },
+      { status: "unknown", label: "納期", detail: "納期の記載がなく判断できません。" },
+    ]);
+    expect(result.questionDrafts).toEqual([
+      "相見積もり2社分の金額と納期を教えてください。",
+    ]);
+    expect(result.otherRisks).toEqual([
+      "スケジュール: 希望期限まで残り2日です。",
+    ]);
   });
 });
 

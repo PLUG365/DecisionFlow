@@ -15,6 +15,7 @@ export type CrossSearchResult = {
   id: string;
   kind: CrossSearchResultKind;
   applicationId?: string;
+  approvalGroupId?: string;
   applicationTitle: string;
   title: string;
   excerpt: string;
@@ -55,6 +56,12 @@ export function searchDecisionFlow({
   const applicationTitleById = new Map(
     applications.map((item) => [item.ds_applicationid, item.ds_name]),
   );
+  const applicationGroupById = new Map(
+    applications.map((item) => [
+      item.ds_applicationid,
+      item._ds_approvalgroupid_value,
+    ]),
+  );
   const results: CrossSearchResult[] = [];
 
   const add = ({
@@ -63,7 +70,10 @@ export function searchDecisionFlow({
     applicationId,
     title,
     content,
-  }: Omit<CrossSearchResult, "applicationTitle" | "excerpt" | "score"> & {
+  }: Omit<
+    CrossSearchResult,
+    "applicationTitle" | "approvalGroupId" | "excerpt" | "score"
+  > & {
     content: string;
   }) => {
     const normalizedTitle = normalize(title);
@@ -78,6 +88,9 @@ export function searchDecisionFlow({
       id,
       kind,
       applicationId,
+      approvalGroupId: applicationId
+        ? applicationGroupById.get(applicationId)
+        : undefined,
       applicationTitle: applicationId
         ? (applicationTitleById.get(applicationId) ?? "関連申請")
         : title,

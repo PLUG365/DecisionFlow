@@ -19,7 +19,6 @@ def actions(raw):
     return json.loads(raw)["properties"]["definition"]["actions"]
 
 
-@patch.dict(os.environ, {"DECISIONFLOW_APPROVAL_GROUPS": "1"})
 class GroupFlowTests(unittest.TestCase):
     # The AI flow and the agent post flow moved to tests/test_ai_decision_group_only.py
     # Grouped posts are checked by the plugin under the caller's connection.

@@ -77,7 +77,7 @@ namespace DecisionFlow
         const string App = "ds_application", Group = "ds_approvalgroup", Member = "ds_approvalmember",
             Participant = "ds_participant", Message = "ds_message", Mention = "ds_mention",
             Resource = "ds_applicationresource", Decision = "ds_decision", Category = "ds_category",
-            AiDecision = "ds_aidecision",
+            AiDecision = "ds_aidecision", History = "ds_delegationhistory",
             TeamId = "ds_accessteamid", Decider = "ds_deciderid", User = "ds_userid",
             LockColumn = "ds_accesslock", Snapshot = "ds_regulationsnapshot",
             Internal = "DecisionFlow.Internal", Saved = "DecisionFlow.Previous", Ran = "DecisionFlow.PreRan";
@@ -119,8 +119,7 @@ namespace DecisionFlow
         // It only affects how that record's dates are converted, never access.
         const string Zone = "timezoneruleversionnumber";
         static readonly string[] Dates = {
-            "ds_duedate", "ds_submittedat", "ds_aidecisionupdatedat", "ds_addedat", "ds_decidedat",
-            "ds_issuedat", "ds_consumedat", "ds_supersededat"
+            "ds_duedate", "ds_submittedat", "ds_aidecisionupdatedat", "ds_addedat", "ds_decidedat"
         };
 
         // Columns the client chose. Ownership and state stamped on Create are accepted only
@@ -155,7 +154,7 @@ namespace DecisionFlow
             Policy.Require(id != Guid.Empty);
             return db.Retrieve(name, id, new ColumnSet(true));
         }
-        // Returns null for a missing parent instead of failing, so legacy orphans stay untouched.
+        // Returns null for a missing parent instead of failing; callers then deny (2026-12-18).
         Entity Find(string name, Guid id)
         {
             if (id == Guid.Empty) return null;
@@ -310,6 +309,7 @@ namespace DecisionFlow
                 if ((string)c.SharedVariables[ran] == "internal") return;
             }
             if (table == Group || table == Member) { Directory(); return; }
+            if (table == Category) { CategoryRow(); return; }
             if (table == App) { Application(); return; }
             Child();
         }
@@ -336,6 +336,7 @@ namespace DecisionFlow
                     patch[TeamId] = link;
                     SystemUpdate(patch);
                     group[TeamId] = link;
+                    SeedCategories(group);
                 }
                 Reconcile(group);
                 return;
@@ -358,6 +359,85 @@ namespace DecisionFlow
                 Reconcile(Get(Group, (Guid)c.SharedVariables[Saved]));
             }
         }
+
+        // 2026-12-18 decision: every approver of a group, and admins, edit its categories.
+        static readonly string[] CategoryFields = {
+            "ds_name", "ds_description", "ds_template", "ds_regulationtext", "ds_sortorder", Group + "id"
+        };
+        // Admins are whoever may write the group row through their roles (ds_Admin, System
+        // Administrator). Deciders only read groups, so they never pass this.
+        bool Manages(Entity group)
+        {
+            var access = (RetrievePrincipalAccessResponse)db.Execute(new RetrievePrincipalAccessRequest {
+                Target = group.ToEntityReference(), Principal = new EntityReference("systemuser", actor)
+            });
+            return (access.AccessRights & AccessRights.WriteAccess) != 0;
+        }
+        // The plugin's own seeding while creating the group: tagged with this table and group,
+        // nested, and SYSTEM throughout (a client can send the tag but cannot be SYSTEM).
+        bool Seeding(Guid group)
+        {
+            object tag;
+            return c.Depth > 1 && c.SharedVariables.TryGetValue("tag", out tag) && tag is string &&
+                (string)tag == InternalTag(Category, group) && c.UserId == c.InitiatingUserId &&
+                c.UserId == SystemUser();
+        }
+        void CategoryRow()
+        {
+            // Deleting is for admins only and decided by the roles (ds_Decider has no Delete).
+            if (!before || delete) return;
+            var keys = ClientKeys();
+            Guid id;
+            if (create) {
+                id = Id(change, Group + "id");
+                Policy.Require(id != Guid.Empty && keys.All(CategoryFields.Contains));
+                if (Seeding(id)) return;
+            } else {
+                id = Id(Get(Category, change.Id), Group + "id");
+                // Never moved to another group, not even by an admin; the value may be resent as is.
+                Policy.Require(id != Guid.Empty && (!change.Contains(Group + "id") || Id(change, Group + "id") == id) &&
+                    keys.All(k => CategoryFields.Contains(k) || k == "statecode" || k == "statuscode"));
+            }
+            // Serialized with membership changes, which lock the same group row.
+            Policy.Require(Find(Group, id) != null);
+            var group = Lock(Group, id);
+            Policy.Require(Members(group).Contains(actor) || Manages(group));
+        }
+        void SeedCategories(Entity group)
+        {
+            Policy.Require(!c.SharedVariables.Contains("tag"));
+            int order = 0;
+            foreach (var seed in StandardCategories) {
+                var row = new Entity(Category);
+                row["ds_name"] = seed[0];
+                row["ds_description"] = seed[1];
+                row["ds_template"] = seed[2];
+                row["ds_regulationtext"] = seed[3];
+                row["ds_sortorder"] = ++order;
+                row[Group + "id"] = group.ToEntityReference();
+                var request = new CreateRequest { Target = row };
+                request.Parameters["tag"] = InternalTag(Category, group.Id);
+                db.Execute(request);
+            }
+        }
+        // Same as src/lib/initial-data.ts DEFAULT_CATEGORIES (tests/test_standard_categories.py).
+        static readonly string[][] StandardCategories = {
+            new[] { "顧客案件", "顧客に関わる見積、契約、提案、例外対応など",
+                "背景 / 顧客影響 / 判断してほしいこと / 期限 / 関連資料",
+                "顧客影響、契約条件、収益影響、例外条件の妥当性を確認する。重要顧客対応の場合は、短期的な採算だけでなく継続取引への影響とリスク低減策も確認する。" },
+            new[] { "部内案件", "部内で判断が必要な施策や運用変更",
+                "目的 / 対象範囲 / 選択肢 / 推奨案 / 懸念点",
+                "目的、対象範囲、必要工数、既存業務への影響、代替案を確認する。部内メンバーの負荷や運用定着の見込みが説明されているか確認する。" },
+            new[] { "課内案件", "課内の業務改善や進め方の判断",
+                "現状 / 課題 / 提案 / 必要な判断 / 希望期限",
+                "現状課題、期待効果、実施範囲、担当、期限を確認する。課内で完結できる判断か、上位者や他部署の合意が必要かも確認する。" },
+            new[] { "他部署案件", "他部署との調整や合意が必要な案件",
+                "関係部署 / 依頼事項 / 影響範囲 / 期限 / 未解決事項",
+                "関係部署、依頼事項、影響範囲、合意状況、未解決事項を確認する。相手部署の責任範囲、期限、コミュニケーション計画が明確か確認する。" },
+            new[] { "事務処理", "定型的な承認・確認が必要な事務処理",
+                "処理内容 / 根拠 / 期限 / 添付資料",
+                "処理内容、根拠資料、期限、必要な添付資料、承認条件を確認する。定型処理から外れる例外や不備がある場合は、差し戻しまたは追加確認の必要性を確認する。" },
+        };
 
         void Reconcile(Entity group)
         {
@@ -391,15 +471,8 @@ namespace DecisionFlow
                 CheckTarget(change, true, false);
                 return;
             }
-            var existing = Get(App, change.Id);
-            if (Id(existing, Group + "id") == Guid.Empty) {
-                // Deleting also deletes the children (cascade), so only drafts may go; decided
-                // applications keep their decisions.
-                if (delete) { Policy.Require(Choice(existing, "ds_stage") == Policy.Draft); return; }
-                // Do not silently convert old records, even when invoked via direct API.
-                Policy.Require(!change.Contains(Group + "id") && !change.Contains(Snapshot) && !change.Contains(LockColumn));
-                return;
-            }
+            // Applications without a group are legacy data, removed on 2026-12-18; never touched.
+            Policy.Require(Grouped(Get(App, change.Id)));
             var appBefore = Lock(App, change.Id);
             var oldGroup = Lock(Group, Id(appBefore, Group + "id"));
             var policy = Permissions(appBefore, oldGroup, actor);
@@ -430,7 +503,7 @@ namespace DecisionFlow
 
         void RecordDelegation(Entity previous, Entity app, Entity group)
         {
-            var history = new Entity("ds_delegationhistory");
+            var history = new Entity(History);
             history["ds_name"] = "担当変更";
             history["ds_result"] = new OptionSetValue(100000000);
             history["ds_detail"] = "承認グループ内で担当判断者を変更しました。";
@@ -457,7 +530,8 @@ namespace DecisionFlow
             if (!intake && !retarget) return;
             var category = Get(Category, Id(app, Category + "id"));
             var scope = Id(category, Group + "id");
-            Policy.Require(scope == Guid.Empty || scope == group.Id);
+            // A category belongs to exactly one group (2026-12-18 decision).
+            Policy.Require(scope == group.Id);
             Policy.Require(Choice(group, "statecode") == 0 && Choice(category, "statecode") == 0);
             if (submit) {
                 change[Snapshot] = category.GetAttributeValue<string>("ds_regulationtext");
@@ -470,7 +544,7 @@ namespace DecisionFlow
             const AccessRights read = AccessRights.ReadAccess | AccessRights.AppendToAccess;
             if (name == Participant || name == Resource) return read | AccessRights.DeleteAccess;
             if (name == App || name == Mention) return read | AccessRights.WriteAccess;
-            if (name == "ds_delegationhistory" || name == AiDecision) return AccessRights.ReadAccess;
+            if (name == History || name == AiDecision) return AccessRights.ReadAccess;
             return read;
         }
 
@@ -496,7 +570,8 @@ namespace DecisionFlow
         void ShareTree(Entity app, EntityReference principal, bool grant, bool team = false)
         {
             Share(app, principal, grant);
-            var names = team ? new[] { Participant, Message, Resource, Decision, AiDecision }
+            // The delegation history follows the application for the team only (2026-12-18).
+            var names = team ? new[] { Participant, Message, Resource, Decision, AiDecision, History }
                              : new[] { Participant, Message, Resource, Decision };
             foreach (var name in names) {
                 foreach (var child in Related(name, App + "id", app.Id)) {
@@ -521,43 +596,7 @@ namespace DecisionFlow
                     foreach (var insight in Related(AiDecision, App + "id", app.Id))
                         db.Delete(AiDecision, insight.Id);
                 ShareTree(app, group.GetAttributeValue<EntityReference>(TeamId), !isDraft, true);
-                if (isDraft)
-                    foreach (var history in Related("ds_delegationhistory", App + "id", app.Id))
-                        Share(history, group.GetAttributeValue<EntityReference>(TeamId), false);
             }
-        }
-
-        void CheckCard(Entity app, Policy policy)
-        {
-            const int issued = 100000000, consumed = 100000001, superseded = 100000002;
-            Policy.Require(!delete && policy.Decide && Id(app, "createdby") != actor);
-            var submitted = app.GetAttributeValue<DateTime>("ds_submittedat");
-            Policy.Require(submitted != DateTime.MinValue);
-            var account = db.Retrieve("systemuser", actor, new ColumnSet("azureactivedirectoryobjectid", "domainname"));
-            var aad = account.GetAttributeValue<Guid>("azureactivedirectoryobjectid");
-            // Read again after locking the application, including on concurrent consumption.
-            var card = create ? change : Get(table, change.Id);
-            Guid supplied;
-            Policy.Require(aad != Guid.Empty && Guid.TryParse(card.GetAttributeValue<string>("ds_actoraadobjectid"), out supplied)
-                && supplied == aad && Choice(card, "ds_status") == issued);
-            if (create) {
-                Only("ds_name", "ds_applicationid", "ds_cardinstanceid", "ds_status", "ds_issuedat",
-                     "ds_actoraadobjectid", "ds_actorupn");
-                Guid instance;
-                Policy.Require(Guid.TryParse(card.GetAttributeValue<string>("ds_cardinstanceid"), out instance)
-                    && instance != Guid.Empty && !String.IsNullOrWhiteSpace(card.GetAttributeValue<string>("ds_actorupn"))
-                    && String.Equals(card.GetAttributeValue<string>("ds_actorupn"),
-                        account.GetAttributeValue<string>("domainname"), StringComparison.OrdinalIgnoreCase));
-                change["ds_issuedat"] = DateTime.UtcNow;
-                return;
-            }
-            Policy.Require(Id(card, "createdby") == actor && Id(card, "ownerid") == actor &&
-                           Id(card, App + "id") == app.Id);
-            var next = Choice(change, "ds_status");
-            Policy.Require(next == superseded || (next == consumed && card.GetAttributeValue<DateTime>("createdon") >= submitted));
-            var stamp = next == consumed ? "ds_consumedat" : "ds_supersededat";
-            Only("ds_status", stamp);
-            change[stamp] = DateTime.UtcNow;
         }
 
         void Child()
@@ -573,14 +612,11 @@ namespace DecisionFlow
             if (create && before) Policy.Require(current != null);
             // AI decisions exist for grouped applications only (2026-12-16 decision).
             if (table == AiDecision && before && !delete) Policy.Require(Grouped(current));
-            if (before && !create && !delete &&
-                (change.Contains(App + "id") || (table == Mention && change.Contains(Message + "id")))) {
-                // Re-parenting is legacy behaviour; it may never cross into or out of a group.
-                Policy.Require(!Grouped(current) && !Grouped(ParentOf(Merge(row))));
-                return;
-            }
-            // Legacy applications and orphaned rows keep the pre-group behaviour.
-            if (!Grouped(current)) return;
+            // Rows are never re-parented, and rows without a grouped application (legacy data,
+            // removed on 2026-12-18, or orphans) are never touched.
+            Policy.Require(!(before && !create && !delete &&
+                (change.Contains(App + "id") || (table == Mention && change.Contains(Message + "id")))));
+            Policy.Require(Grouped(current));
             if (before && Cascade(current)) return;
             // Only this plugin removes AI decisions, inside the update that returns their
             // application to Draft (2026-12-16 decision, see ToggleTeam).
@@ -594,11 +630,6 @@ namespace DecisionFlow
             var app = before ? Lock(App, parentId) : Get(App, parentId);
             var group = before ? Lock(Group, Id(app, Group + "id")) : Get(Group, Id(app, Group + "id"));
             var policy = Permissions(app, group, actor);
-            // Keep ownership with the decider. Do not enter the generic child sharing path.
-            if (table == "ds_decisioncard") {
-                if (before) CheckCard(app, policy);
-                return;
-            }
             if (before) {
                 Policy.Require(policy.Read);
                 if (delete) {

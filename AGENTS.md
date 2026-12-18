@@ -3,21 +3,16 @@
 ## 今どこを進めているか
 
 進行中の作業とその進捗は 開発メモ `docs/UX_ROADMAP.md`（非公開・リポジトリには含みません） が持つ。**作業を再開するときは冒頭の「現在地」を最初に読み、終えたら状態を書き戻す。**
-`docs/PLAN.md` は Phase 0〜5 の初期構築計画（実装済み）で、現在の作業対象ではない。
+`docs/_archive/` は過去の計画（初期構築計画 `PLAN.md` など）の置き場で、現在の作業対象ではない。
 
 「現在地」には、クラウドの下書きと公開版のずれ、次の作業、環境とリソースの ID、実機確認で残したテストデータ、テストの回し方（Python は pytest ではなく `PYTHONPATH` + `unittest discover`）が入っている。
 
-**Copilot Studio 側の状態はリポジトリの記述で判断しない。** `pac copilot pull` して差分を見るか、Dataverse の `botcomponent` を読む。文書は書いた時点のスナップショットで、ポータル側は勝手に進む（実際にモデルが `Sonnet46` → `GPT55Chat` に変わっていたことがある）。
+2026-12-18 から、承認グループ中心への作り直しを進めている。設計と決定事項は `docs/plans/2026-12-18_承認グループ中心への作り直し.md` が正本。Copilot Studio のエージェント（DecisionFlow Assistant）とアプリ内のチャット欄は、この作り直しで撤去した。アプリ内の AI は AI Builder のプロンプトだけで構成する。
 
 ## AI 開発ツール
 
 Power Platform、Dataverse、Power Automate、Code Apps、Solution に関わる作業の前に、
 [`docs/AI_DEVELOPMENT_TOOLING.md`](docs/AI_DEVELOPMENT_TOOLING.md) を読む。
-
-DecisionFlow Assistant に書き込み系のツールを追加・変更する前に、
-[`docs/AGENT_WRITE_BOUNDARY.md`](docs/AGENT_WRITE_BOUNDARY.md) を読む。許可・禁止・不変条件を
-固定した表であり、**表を変更せずにツールを追加してはならない**。特に、実行者の識別子は
-Copilot Studio の認証済みユーザー変数からのみ渡す（会話本文やモデルの推論から組み立てない）。
 
 - FlowStudio はこのリポジトリの開発・設定・依存関係に含めない。
 - AI 開発は「探索・試作」と「採用・運用」の二レーンで行う。探索・試作では、開発環境の

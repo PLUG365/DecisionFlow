@@ -1,6 +1,50 @@
 # DecisionFlow Migrations
 
-> 最終更新: 2026-12-16
+> 最終更新: 2026-12-18
+
+## 2026-12-18 旧アクセス・担当変更フロー3本の撤去
+
+Status: Applied 2026-12-18
+
+### 背景（旧フロー3本撤去）
+
+承認グループ専用化に伴い、グループなしの旧申請だけが使っていた Power Automate フロー 3 本（`Participant_OnCreated_GrantAccess`、`Participant_PreDelete_RevokeAccess`、`Application_DelegationRequest_OnCreated`）が不要になった。関係者共有と解除・担当変更の検証は同期 C# プラグイン `DecisionFlow.Approval` が担うため、移送後のフロー有効化・Run only users 設定の手数を減らす目的でソリューションおよびコードベースから撤去した（計 10 本 → 7 本、アプリから直接呼ぶ Run only users 対象は 3 本 → 2 本）。
+
+### 対象（旧フロー3本撤去）
+
+- フロー撤去: `Participant_OnCreated_GrantAccess` / `Participant_PreDelete_RevokeAccess` / `Application_DelegationRequest_OnCreated`
+- デプロイスクリプト・単体テスト削除: `scripts/deploy_access_flows.py` / `scripts/deploy_delegation_flow.py` / `tests/test_access_flows.py` / `tests/test_delegation_flow.py`
+- アプリ側: `DataverseService.requestApplicationDelegation`・`deleteParticipant` から旧フロー呼び出し分岐を削除、`power.config.json` / `src/generated/` から `Participant_PreDelete_RevokeAccess` 参照を削除
+
+## 2026-12-18 承認グループ方式だけにする（旧データの削除、カテゴリをグループごとに）
+
+### 背景（グループ方式だけ）
+
+承認グループを入れた後も、旧方式（グループのない申請）の分岐と、ロール・スキーマの切り替えフラグ `DECISIONFLOW_APPROVAL_GROUPS` が残っていた。フラグを付けずに配信すると判断者の読み取りが Global に戻る。カテゴリは全体共通で、グループの承認者が直せなかった。設計は `docs/plans/2026-12-18_承認グループ中心への作り直し.md`（「進め方3の固定表」）。
+
+### 対象（グループ方式だけ）
+
+- フラグ `DECISIONFLOW_APPROVAL_GROUPS` を廃止。各スクリプトは常に承認グループ方式で動く。
+- ロール: `ds_Decider` のカテゴリを Create Basic・Read / Write / Append / AppendTo Global に（削除なし）。どのグループのカテゴリかはプラグインが判定する。ほかの深さは DevTest の現状（12/18 に読み戻して確認）と同じ。
+- プラグイン: `ds_category` のステップ6件を追加。判断カードのステップ6件を削除。グループのない申請・子の行はすべて拒否。グループ作成時に標準の5カテゴリを作る。
+- テーブル: 判断カード `ds_decisioncard` を削除。カテゴリのグループを必須に（新しく作る列だけ。既存の列の必須設定はプラグインで代える）。
+- データ: すべての申請（DevTest では検証用の8件）と、グループのないカテゴリを削除。既存の各グループに標準の5カテゴリを足す。
+- デモデータ（`seed_demo_applications.py`、`setup_dataverse.py` のデモ作成）を撤去した。グループのない申請を作るため。
+
+### 実行手順（グループ方式だけ）
+
+1. `py scripts/cleanup_legacy_data.py` で対象を確認する（何も書かない）。表示された申請の一覧と件数を、実行する前に人が確かめる。
+2. 利用者がいない時間に `py scripts/cleanup_legacy_data.py --execute --expect-applications <件数>`。プラグインのステップを一時停止して申請とグループのないカテゴリを消し、ステップを必ず戻し、各グループに足りない標準カテゴリを作る。
+3. プラグインのアセンブリを更新する（同じ署名鍵で、版を上げる）。
+4. `py scripts/register_approval_steps.py` で確認し、`--execute` で `ds_category` のステップ6件を登録する。停止中のステップがあると止まる。
+5. `py scripts/setup_security_roles.py`（フラグは不要）。**必ず3・4の後**。先にロールを配ると、カテゴリのステップがない間、どの判断者も他グループのカテゴリを書き換えられる。
+6. `py scripts/cleanup_legacy_data.py --execute --expect-applications 0 --drop-decision-card` で判断カードのステップと表を消す（取り消せない）。
+7. アプリを配信する（マスタ画面のカテゴリ追加をグループ指定に直してから。進め方4）。
+
+### 検証（グループ方式だけ）
+
+未実施。ステップ数（66 − 判断カード6 + カテゴリ6 = 66）、ロールの深さの読み戻し、DLL のハッシュ照合のほか、試験ユーザー本人のトークンで次を確かめる：別グループの承認者がカテゴリを直せない、自分のグループのカテゴリは直せる、新しいグループに5カテゴリが入る、他グループの申請が一覧に出ない。
+加えて、疑似環境では確かめられない経路を試験ユーザーで試す（2026-12-18 の独立監査の指摘）：別グループの判断者が `SetStateRequest`（旧形式の無効化）でカテゴリを無効にできないこと、承認グループ側からの関連付け（`$ref` / Associate）でカテゴリを別グループへ移せないこと、`UpdateMultiple` などの一括 API でも同じ検査が効くこと。どれかが通るなら、そのメッセージにもステップを登録する。承認グループの行を Write で共有すると、その相手がカテゴリの管理者扱いになる（`RetrievePrincipalAccess` は共有も含む）。グループの行は共有しない運用とする。
 
 ## 2026-12-16 AI判断テーブル `ds_aidecision`（承認グループ専用）
 
@@ -22,7 +66,7 @@ AI判断は同じ承認グループの過去案件を材料にするため、申
 2. `DECISIONFLOW_APPROVAL_GROUPS=1` で `py scripts/setup_dataverse.py --schema-only`（日本語の環境では `DATAVERSE_LANGUAGE_CODE=1041`。1033 のままだと列の作成で 0x80044195 になる）。
 3. `DECISIONFLOW_APPROVAL_GROUPS=1` で `py scripts/setup_security_roles.py`。
 4. プラグインのアセンブリを更新し、`ds_aidecision` のステップ6件を登録する（ソリューション `DecisionSupport` に含める）。
-5. `py scripts/deploy_ai_decision.py` と `py scripts/deploy_agent_message_flow.py`。
+5. `py scripts/deploy_ai_decision.py`。（エージェントの投稿フロー `deploy_agent_message_flow.py` は 2026-12-18 に撤去した）
 6. アプリのデータソースに `ds_aidecision` を追加して配信する（`npx power-apps add-data-source --api-id dataverse --resource-name ds_aidecision`）。
 
 ### 検証（AI判断）

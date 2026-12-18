@@ -26,7 +26,6 @@ RELATIONSHIPS = [
     f"{PREFIX}_participant_{PREFIX}_application",
     f"{PREFIX}_applicationresource_{PREFIX}_application",
     f"{PREFIX}_decision_{PREFIX}_application",
-    f"{PREFIX}_decisioncard_{PREFIX}_application",
     f"{PREFIX}_delegationrequest_{PREFIX}_application",
     f"{PREFIX}_delegationhistory_{PREFIX}_application",
     f"{PREFIX}_mention_{PREFIX}_message",

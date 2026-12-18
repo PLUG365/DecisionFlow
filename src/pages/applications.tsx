@@ -661,7 +661,7 @@ export default function ApplicationsPage() {
       >
         <div className="space-y-6 [&_.astryx-selector]:min-h-12 [&_.astryx-selector_button]:text-[16px]! [&_.astryx-selector_span]:text-[16px]!">
           <div className={groupForm ? "grid gap-4 sm:grid-cols-2" : ""}>
-          {groupForm && <GroupPicker groups={approvalGroups} categories={categories} value={groupId}
+          {groupForm && <GroupPicker groups={approvalGroups} value={groupId}
             onChange={id => {
               if (groupId === id) return;
               setGroupId(id);

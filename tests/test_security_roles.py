@@ -57,25 +57,44 @@ class SecurityRoleDefinitionsTest(unittest.TestCase):
         self.assertEqual(privileges["Write"], "Basic")
         self.assertEqual(privileges["Delete"], "Basic")
 
-    def test_decider_can_read_all_decision_context(self):
+    def test_decider_reads_applications_only_through_group_shares(self):
+        # 2026-12-18: 判断者が読めるのは、所属する承認グループのチームへ共有された申請だけ。
         decider = roles.role_by_name("ds_Decider")
-        for table in ["ds_application", "ds_message", "ds_applicationresource", "ds_participant"]:
-            self.assertEqual(roles.privileges_for_table(decider, table)["Read"], "Global")
+        for table in ["ds_application", "ds_message", "ds_mention", "ds_applicationresource",
+                      "ds_participant", "ds_decision", "ds_delegationhistory", "ds_aidecision"]:
+            with self.subTest(table=table):
+                self.assertEqual(roles.privileges_for_table(decider, table)["Read"], "Basic")
         participant = roles.privileges_for_table(decider, "ds_participant")
         self.assertEqual(participant["Delete"], "Basic")
         decision = roles.privileges_for_table(decider, "ds_decision")
         self.assertEqual(decision["Create"], "Basic")
-        self.assertEqual(decision["Read"], "Global")
         self.assertEqual(decision["Write"], "Basic")
 
-    def test_decider_can_write_categories_for_regulation_management(self):
+    def test_no_role_but_admin_shares_or_assigns_group_data(self):
+        for role_name in ["ds_Applicant", "ds_Decider"]:
+            role = roles.role_by_name(role_name)
+            for table in roles.TABLE_LOGICAL_NAMES:
+                privileges = roles.privileges_for_table(role, table)
+                with self.subTest(role=role_name, table=table):
+                    self.assertIsNone(privileges["Share"])
+                    self.assertIsNone(privileges["Assign"])
+
+    def test_decision_card_table_is_gone(self):
+        self.assertNotIn("ds_decisioncard", roles.TABLE_LOGICAL_NAMES)
+
+    def test_decider_can_create_and_write_categories_but_not_delete_them(self):
+        # 2026-12-18: どのグループのカテゴリかはプラグインが所属で判定する。削除は管理者だけ。
         decider = roles.role_by_name("ds_Decider")
         privileges = roles.privileges_for_table(decider, "ds_category")
 
+        self.assertEqual(privileges["Create"], "Basic")
         self.assertEqual(privileges["Read"], "Global")
         self.assertEqual(privileges["Write"], "Global")
+        self.assertEqual(privileges["Append"], "Global")
         self.assertEqual(privileges["AppendTo"], "Global")
         self.assertIsNone(privileges["Delete"])
+        self.assertIsNone(privileges["Share"])
+        self.assertIsNone(privileges["Assign"])
 
     def test_admin_has_global_full_access(self):
         admin = roles.role_by_name("ds_Admin")
@@ -107,7 +126,7 @@ class SecurityRoleDefinitionsTest(unittest.TestCase):
         self.assertTrue(all(value is None for value in applicant_history.values()))
 
         history = roles.privileges_for_table(decider, "ds_delegationhistory")
-        self.assertEqual(history["Read"], "Global")
+        self.assertEqual(history["Read"], "Basic")
         for verb in ["Create", "Write", "Delete", "Append", "Assign", "Share"]:
             self.assertIsNone(history[verb])
 
@@ -119,35 +138,41 @@ class SecurityRoleDefinitionsTest(unittest.TestCase):
         self.assertIn("Power Platform admin center", joined)
 
 
-# ベースライン撤去（2026-08-12）**前**の 11テーブル×verb の深度。
-# 撤去でここが1件も動いていないことを固定するためのゴールデン表。
+# 14テーブル×verb の深度のゴールデン表（2026-12-18 に承認グループ方式だけへ切り替えた後の値。
+# DevTest の実ロールを 12/18 に読んで一致を確認済み。差分はカテゴリの Create・Append のみ）。
 # 変更するときは、それが意図した権限変更であることを人手で確認すること。
 FROZEN_ROLE_DEPTHS: dict[str, dict[str, dict[str, str | None]]] = {
     "ds_Applicant": {
         "ds_category": {"Create": None, "Read": "Global", "Write": None, "Delete": None, "Append": None, "AppendTo": "Global", "Assign": None, "Share": None},
         "ds_decisionoption": {"Create": None, "Read": "Global", "Write": None, "Delete": None, "Append": None, "AppendTo": "Global", "Assign": None, "Share": None},
-        "ds_application": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": "Basic", "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": "Basic"},
-        "ds_message": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": "Basic", "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": "Basic"},
-        "ds_mention": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": None, "Append": "Basic", "AppendTo": "Basic", "Assign": "Basic", "Share": "Basic"},
-        "ds_participant": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": "Basic", "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": "Basic"},
+        "ds_application": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": "Basic", "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": None},
+        "ds_message": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": "Basic", "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": None},
+        "ds_mention": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": None, "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": None},
+        "ds_participant": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": "Basic", "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": None},
         "ds_decision": {"Create": None, "Read": "Basic", "Write": None, "Delete": None, "Append": None, "AppendTo": "Basic", "Assign": None, "Share": None},
-        "ds_decisioncard": {"Create": None, "Read": "Basic", "Write": None, "Delete": None, "Append": None, "AppendTo": "Basic", "Assign": None, "Share": None},
-        "ds_applicationresource": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": "Basic", "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": "Basic"},
+        "ds_applicationresource": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": "Basic", "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": None},
         "ds_delegationrequest": {"Create": None, "Read": None, "Write": None, "Delete": None, "Append": None, "AppendTo": None, "Assign": None, "Share": None},
         "ds_delegationhistory": {"Create": None, "Read": None, "Write": None, "Delete": None, "Append": None, "AppendTo": None, "Assign": None, "Share": None},
+        "ds_approvalgroup": {"Create": None, "Read": "Global", "Write": None, "Delete": None, "Append": None, "AppendTo": "Global", "Assign": None, "Share": None},
+        "ds_approvalmember": {"Create": None, "Read": "Global", "Write": None, "Delete": None, "Append": None, "AppendTo": None, "Assign": None, "Share": None},
+        "ds_commentdelivery": {"Create": None, "Read": None, "Write": None, "Delete": None, "Append": None, "AppendTo": None, "Assign": None, "Share": None},
+        "ds_aidecision": {"Create": None, "Read": None, "Write": None, "Delete": None, "Append": None, "AppendTo": None, "Assign": None, "Share": None},
     },
     "ds_Decider": {
-        "ds_category": {"Create": None, "Read": "Global", "Write": "Global", "Delete": None, "Append": None, "AppendTo": "Global", "Assign": None, "Share": None},
+        "ds_category": {"Create": "Basic", "Read": "Global", "Write": "Global", "Delete": None, "Append": "Global", "AppendTo": "Global", "Assign": None, "Share": None},
         "ds_decisionoption": {"Create": None, "Read": "Global", "Write": None, "Delete": None, "Append": None, "AppendTo": "Global", "Assign": None, "Share": None},
-        "ds_application": {"Create": None, "Read": "Global", "Write": None, "Delete": None, "Append": None, "AppendTo": "Global", "Assign": None, "Share": None},
-        "ds_message": {"Create": "Basic", "Read": "Global", "Write": "Basic", "Delete": None, "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": "Basic"},
-        "ds_mention": {"Create": "Basic", "Read": "Global", "Write": "Basic", "Delete": None, "Append": "Basic", "AppendTo": "Basic", "Assign": "Basic", "Share": "Basic"},
-        "ds_participant": {"Create": "Basic", "Read": "Global", "Write": "Basic", "Delete": "Basic", "Append": "Basic", "AppendTo": "Global", "Assign": None, "Share": "Basic"},
-        "ds_decision": {"Create": "Basic", "Read": "Global", "Write": "Basic", "Delete": None, "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": "Basic"},
-        "ds_decisioncard": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": None, "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": "Basic"},
-        "ds_applicationresource": {"Create": None, "Read": "Global", "Write": None, "Delete": None, "Append": None, "AppendTo": "Global", "Assign": None, "Share": None},
+        "ds_application": {"Create": None, "Read": "Basic", "Write": "Basic", "Delete": None, "Append": None, "AppendTo": "Basic", "Assign": None, "Share": None},
+        "ds_message": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": None, "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": None},
+        "ds_mention": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": None, "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": None},
+        "ds_participant": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": "Basic", "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": None},
+        "ds_decision": {"Create": "Basic", "Read": "Basic", "Write": "Basic", "Delete": None, "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": None},
+        "ds_applicationresource": {"Create": "Basic", "Read": "Basic", "Write": None, "Delete": "Basic", "Append": "Basic", "AppendTo": "Basic", "Assign": None, "Share": None},
         "ds_delegationrequest": {"Create": "Basic", "Read": "Basic", "Write": None, "Delete": None, "Append": "Basic", "AppendTo": None, "Assign": None, "Share": None},
-        "ds_delegationhistory": {"Create": None, "Read": "Global", "Write": None, "Delete": None, "Append": None, "AppendTo": None, "Assign": None, "Share": None},
+        "ds_delegationhistory": {"Create": None, "Read": "Basic", "Write": None, "Delete": None, "Append": None, "AppendTo": None, "Assign": None, "Share": None},
+        "ds_approvalgroup": {"Create": None, "Read": "Global", "Write": None, "Delete": None, "Append": None, "AppendTo": "Global", "Assign": None, "Share": None},
+        "ds_approvalmember": {"Create": None, "Read": "Global", "Write": None, "Delete": None, "Append": None, "AppendTo": None, "Assign": None, "Share": None},
+        "ds_commentdelivery": {"Create": None, "Read": None, "Write": None, "Delete": None, "Append": None, "AppendTo": None, "Assign": None, "Share": None},
+        "ds_aidecision": {"Create": "Basic", "Read": "Basic", "Write": None, "Delete": None, "Append": "Basic", "AppendTo": None, "Assign": None, "Share": None},
     },
     "ds_Admin": {
         name: {verb: "Global" for verb in roles.TABLE_VERBS}
@@ -175,7 +200,7 @@ def _fake_privilege_map() -> dict[str, dict[str, str]]:
 
 class RolePrivilegeCompositionTest(unittest.TestCase):
     """
-    ロールは DecisionFlow の11テーブル分だけを持ち、環境の `Basic User` を取り込まない。
+    ロールは DecisionFlow の14テーブル分だけを持ち、環境の `Basic User` を取り込まない。
 
     取り込むと移送元のベースラインを他テナントへ持ち込むことになり、深度の可否が
     環境で違う権限（`prvDeleteUserSettings` など）でソリューション import が落ちる。
@@ -204,7 +229,7 @@ class RolePrivilegeCompositionTest(unittest.TestCase):
 
     def test_built_privileges_match_the_frozen_depths_exactly(self):
         """
-        11テーブル×verb の深度が、ベースライン撤去**前**の値と一致することの担保。
+        14テーブル×verb の深度が、上の表と一致することの担保。
 
         `privileges_for_table` と突き合わせても `ROLE_DEFINITIONS` を書き換えたら一緒に
         動いてしまい、権限の拡大を検出できない。`ds_Applicant` の `*` Share を Global へ

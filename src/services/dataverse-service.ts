@@ -9,13 +9,19 @@ import { Ds_decisionsService } from "@/generated/services/Ds_decisionsService";
 import { Ds_mentionsService } from "@/generated/services/Ds_mentionsService";
 import { Ds_messagesService } from "@/generated/services/Ds_messagesService";
 import { Ds_delegationhistoriesService } from "@/generated/services/Ds_delegationhistoriesService";
-import { Ds_delegationrequestsService } from "@/generated/services/Ds_delegationrequestsService";
-import type { Ds_delegationrequestsBase } from "@/generated/models/Ds_delegationrequestsModel";
 import { Ds_participantsService } from "@/generated/services/Ds_participantsService";
-import { Participant_PreDelete_RevokeAccessService } from "@/generated/services/Participant_PreDelete_RevokeAccessService";
+import { EnvironmentvariabledefinitionsService } from "@/generated/services/EnvironmentvariabledefinitionsService";
+import { EnvironmentvariablevaluesService } from "@/generated/services/EnvironmentvariablevaluesService";
+import type { EnvironmentvariablevaluesBase } from "@/generated/models/EnvironmentvariablevaluesModel";
 import { Application_GenerateAiDecisionService } from "@/services/application-generate-ai-decision-service";
 import { SystemusersService } from "@/generated/services/SystemusersService";
-import { isIgnorableParticipantRevokeFailure } from "@/lib/decisionflow-utils";
+import {
+  APP_BASE_URL_ENV_VAR_NAME,
+  buildAppBaseUrl,
+  evaluateAppBaseUrlStatus,
+  normalizeAppBaseUrl,
+  type AppBaseUrlStatus,
+} from "@/lib/app-base-url";
 import {
   buildAiDecisionBasis,
   buildPromptInputs,
@@ -30,7 +36,6 @@ import {
 import { createAiDecision, listAiDecisions } from "./ai-decisions-service";
 import { isPermissionDeniedError } from "@/lib/operation-error";
 import {
-  DEFAULT_CATEGORIES,
   DEFAULT_DECISION_OPTIONS,
   getMissingInitialRows,
 } from "@/lib/initial-data";
@@ -63,16 +68,7 @@ export type DelegationRequestOutcome = {
   message: string;
 };
 
-const DELEGATION_PENDING = 100000000;
-const DELEGATION_PROCESSED = 100000001;
-const DELEGATION_REJECTED = 100000002;
-const DELEGATION_POLL_ATTEMPTS = 30;
-const DELEGATION_POLL_INTERVAL_MS = 1000;
-
 const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const delay = (milliseconds: number) =>
-  new Promise<void>((resolve) => globalThis.setTimeout(resolve, milliseconds));
 type CreateMessage = Partial<Message> & Pick<Message, "ds_name">;
 type CreateMention = Partial<Mention> & Pick<Mention, "ds_name"> & {
   groupId: string | undefined;
@@ -192,65 +188,48 @@ export const DataverseService = {
     categories: Category[];
     decisionOptions: DecisionOption[];
   }) {
-    const categoriesToCreate =
-      input.categories.length === 0 ? DEFAULT_CATEGORIES : [];
-    const defaultCategoryByName = new Map<
-      string,
-      (typeof DEFAULT_CATEGORIES)[number]
-    >(DEFAULT_CATEGORIES.map((category) => [category.ds_name, category]));
-    const categoriesToBackfill: Array<{
-      id: string;
-      ds_regulationtext: string;
-    }> = [];
-    if (input.categories.length > 0) {
-      for (const category of input.categories) {
-        const defaultCategory = defaultCategoryByName.get(category.ds_name);
-        if (
-          defaultCategory?.ds_regulationtext?.trim() &&
-          !category.ds_regulationtext?.trim() &&
-          category.ds_categoryid
-        ) {
-          categoriesToBackfill.push({
-            id: category.ds_categoryid,
-            ds_regulationtext: defaultCategory.ds_regulationtext,
-          });
-        }
-      }
-    }
+    // カテゴリは承認グループごと（2026-12-18）。グループを作るとプラグインが標準の5件を
+    // 同じ処理で入れるので、アプリはカテゴリを作らない。判断選択肢は全体共通のまま。
     const decisionOptionsToCreate = getMissingInitialRows(
       input.decisionOptions,
       DEFAULT_DECISION_OPTIONS,
     );
-
-    if (
-      categoriesToCreate.length === 0 &&
-      categoriesToBackfill.length === 0 &&
-      decisionOptionsToCreate.length === 0
-    ) {
-      return input;
-    }
+    let nextDecisionOptions = input.decisionOptions;
+    let isAdminCached: boolean | undefined;
+    const checkIsAdmin = async () => {
+      if (isAdminCached === undefined) {
+        isAdminCached = await this.isCurrentUserAdmin();
+      }
+      return isAdminCached;
+    };
 
     // マスタを書けるのは ds_Admin だけ。ソリューションを取り込んだ直後の環境では、
-    // 管理者が最初にアプリを開いたときに初期データがそろう。ほかの人は何もしない。
-    if (!(await this.isCurrentUserAdmin())) return input;
+    // 管理者が最初にアプリを開いたときに判断選択肢がそろう。ほかの人は何もしない。
+    if (decisionOptionsToCreate.length > 0 && (await checkIsAdmin())) {
+      await Promise.all(
+        decisionOptionsToCreate.map((option) => this.createDecisionOption(option)),
+      );
+      nextDecisionOptions = await this.getDecisionOptions();
+    }
 
-    await Promise.all([
-      ...categoriesToCreate.map((category) => this.createCategory(category)),
-      ...categoriesToBackfill.map((category) => this.updateCategory(category)),
-      ...decisionOptionsToCreate.map((option) =>
-        this.createDecisionOption(option),
-      ),
-    ]);
+    // 実行中の Power Apps URL が取得でき、環境変数 ds_DecisionFlowAppBaseUrl が未設定なら
+    // 初回のみ自動登録を試みる（ds_Admin だけで環境変数への書込権限が無い場合は静かに継続する）。
+    const expectedAppUrl = await this.getCurrentAppBaseUrl();
+    if (expectedAppUrl) {
+      const urlStatus = await this.getAppBaseUrlStatus();
+      if (urlStatus.state === "missing" && (await checkIsAdmin())) {
+        try {
+          await this.upsertAppBaseUrl(expectedAppUrl);
+        } catch (error) {
+          console.warn(
+            "[DecisionFlow] ds_DecisionFlowAppBaseUrl auto-registration skipped",
+            error,
+          );
+        }
+      }
+    }
 
-    const [categories, decisionOptions] = await Promise.all([
-      categoriesToCreate.length > 0 || categoriesToBackfill.length > 0
-        ? this.getCategories()
-        : input.categories,
-      decisionOptionsToCreate.length > 0
-        ? this.getDecisionOptions()
-        : input.decisionOptions,
-    ]);
-    return { categories, decisionOptions };
+    return { ...input, decisionOptions: nextDecisionOptions };
   },
 
   async getApplications(): Promise<Application[]> {
@@ -365,6 +344,99 @@ export const DataverseService = {
       }),
       "getDeciders",
     ) as SystemUser[];
+  },
+
+  async getCurrentAppBaseUrl(): Promise<string | null> {
+    try {
+      const context = await getContext();
+      return buildAppBaseUrl(context?.app?.environmentId, context?.app?.appId);
+    } catch {
+      return null;
+    }
+  },
+
+  async getAppBaseUrlStatus(): Promise<AppBaseUrlStatus> {
+    const expectedUrl = await this.getCurrentAppBaseUrl();
+    try {
+      const definitions = requireData(
+        await EnvironmentvariabledefinitionsService.getAll({
+          select: ["environmentvariabledefinitionid", "schemaname", "defaultvalue"],
+          filter: `schemaname eq '${APP_BASE_URL_ENV_VAR_NAME}'`,
+          top: 1,
+        }),
+        "getAppBaseUrlDefinition",
+      );
+      const definition = definitions[0];
+      if (!definition) {
+        return evaluateAppBaseUrlStatus({
+          definitionId: null,
+          expectedUrl,
+        });
+      }
+      const values = requireData(
+        await EnvironmentvariablevaluesService.getAll({
+          select: ["environmentvariablevalueid", "value"],
+          filter: `_environmentvariabledefinitionid_value eq ${definition.environmentvariabledefinitionid}`,
+          top: 1,
+        }),
+        "getAppBaseUrlValue",
+      );
+      const currentValue = values[0];
+      return evaluateAppBaseUrlStatus({
+        definitionId: definition.environmentvariabledefinitionid,
+        valueId: currentValue?.environmentvariablevalueid,
+        value: currentValue?.value,
+        defaultValue: definition.defaultvalue,
+        expectedUrl,
+      });
+    } catch (error) {
+      return {
+        state: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : String(error ?? "取得に失敗しました"),
+        expectedUrl,
+      };
+    }
+  },
+
+  async upsertAppBaseUrl(url?: string): Promise<AppBaseUrlStatus> {
+    const targetUrl =
+      normalizeAppBaseUrl(url) ?? (await this.getCurrentAppBaseUrl());
+    if (!targetUrl) {
+      throw new Error("現在実行中のアプリ URL を取得できませんでした。");
+    }
+    const status = await this.getAppBaseUrlStatus();
+    if (status.state === "definition-missing") {
+      throw new Error(
+        `環境変数定義 ${APP_BASE_URL_ENV_VAR_NAME} が見つかりません。`,
+      );
+    }
+    if (status.state === "error") {
+      throw new Error(status.message);
+    }
+    if (status.valueId) {
+      requireData(
+        await EnvironmentvariablevaluesService.update(status.valueId, {
+          value: targetUrl,
+        }),
+        "updateAppBaseUrl",
+      );
+    } else {
+      requireData(
+        await EnvironmentvariablevaluesService.create({
+          "EnvironmentVariableDefinitionId@odata.bind": bind(
+            "environmentvariabledefinitions",
+            status.definitionId,
+          )!,
+          schemaname: APP_BASE_URL_ENV_VAR_NAME,
+          value: targetUrl,
+        } as Omit<EnvironmentvariablevaluesBase, "environmentvariablevalueid">),
+        "createAppBaseUrl",
+      );
+    }
+    return this.getAppBaseUrlStatus();
   },
 
   async getCurrentSystemUserId(): Promise<string | null> {
@@ -621,61 +693,17 @@ export const DataverseService = {
 
   async requestApplicationDelegation({
     applicationId,
-    applicationName,
     requestedDeciderId,
   }: {
     applicationId: string;
-    applicationName: string;
+    applicationName?: string;
     requestedDeciderId: string;
   }): Promise<DelegationRequestOutcome> {
-    const app = requireData(await Ds_applicationsService.get(applicationId), "delegationApplication") as Application;
-    if (app._ds_approvalgroupid_value) {
-      await this.updateApplication({id: applicationId, _ds_deciderid_value: requestedDeciderId});
-      return { status: "processed", message: "判断者を変更しました。" };
-    }
-    const created = requireData(
-      await Ds_delegationrequestsService.create({
-        ds_name: `${applicationName} - 担当変更`,
-        ds_status: DELEGATION_PENDING,
-        statecode: 0,
-        "ds_applicationid@odata.bind": bind(
-          "ds_applications",
-          applicationId,
-        ),
-        "ds_requesteddeciderid@odata.bind": bind(
-          "systemusers",
-          requestedDeciderId,
-        ),
-      } as Omit<Ds_delegationrequestsBase, "ds_delegationrequestid">),
-      "createDelegationRequest",
-    );
-
-    for (let attempt = 0; attempt < DELEGATION_POLL_ATTEMPTS; attempt += 1) {
-      await delay(DELEGATION_POLL_INTERVAL_MS);
-      const request = requireData(
-        await Ds_delegationrequestsService.get(created.ds_delegationrequestid),
-        "getDelegationRequest",
-      );
-      if (request.ds_status === DELEGATION_PROCESSED) {
-        return {
-          status: "processed",
-          message: request.ds_resultmessage || "判断担当者を変更しました。",
-        };
-      }
-      if (request.ds_status === DELEGATION_REJECTED) {
-        return {
-          status: "rejected",
-          message:
-            request.ds_resultmessage ||
-            "担当変更を実行できませんでした。申請状態と権限を確認してください。",
-        };
-      }
-    }
-    return {
-      status: "pending",
-      message:
-        "担当変更を受け付けました。処理完了まで時間がかかっているため、しばらくしてから画面を更新してください。",
-    };
+    await this.updateApplication({
+      id: applicationId,
+      _ds_deciderid_value: requestedDeciderId,
+    });
+    return { status: "processed", message: "判断者を変更しました。" };
   },
 
   async saveDraft(
@@ -989,30 +1017,7 @@ export const DataverseService = {
     return participant;
   },
 
-  async deleteParticipant({
-    participantId,
-    applicationId,
-    userId,
-  }: DeleteParticipantInput) {
-    const app = requireData(await Ds_applicationsService.get(applicationId), "participantApplication") as Application;
-    if (app._ds_approvalgroupid_value) {
-      await Ds_participantsService.delete(participantId);
-      return;
-    }
-    const revokeResult = requireData(
-      await Participant_PreDelete_RevokeAccessService.Run({
-        text: participantId,
-        text_1: applicationId,
-        text_2: userId,
-      }),
-      "revokeParticipantAccess",
-    );
-    if (
-      revokeResult.ok !== "true" &&
-      !isIgnorableParticipantRevokeFailure(revokeResult.message)
-    ) {
-      throw new Error(revokeResult.message || "revokeParticipantAccess failed");
-    }
+  async deleteParticipant({ participantId }: DeleteParticipantInput) {
     await Ds_participantsService.delete(participantId);
   },
 };

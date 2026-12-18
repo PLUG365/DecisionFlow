@@ -13,7 +13,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT))
 
-import deploy_access_flows as access
 import deploy_notification_flows as notice
 from approval_schema import group_privileges
 
@@ -43,7 +42,7 @@ class AdminScopeTest(unittest.TestCase):
     def test_admin_keeps_full_privileges(self):
         full = {verb: "Global" for verb in VERBS}
         for table in ("application", "message", "mention", "decision", "participant",
-                      "applicationresource", "decisioncard", "delegationhistory", "commentdelivery",
+                      "applicationresource", "delegationhistory", "commentdelivery",
                       "category", "decisionoption", "approvalgroup", "approvalmember"):
             self.assertEqual(group_privileges("ds_Admin", f"ds_{table}", full, "ds"), full, table)
 
@@ -54,16 +53,7 @@ class AdminScopeTest(unittest.TestCase):
         self.assertIsNone(rights["Share"])
 
 
-@patch.dict(os.environ, {"DECISIONFLOW_APPROVAL_GROUPS": "1"})
 class GroupModeFlowTest(unittest.TestCase):
-    def test_participant_grant_runs_only_for_legacy_applications(self):
-        flow = actions(access.build_grant_flow_clientdata())
-        guard = flow["If_legacy_application"]
-        self.assertIn("_ds_approvalgroupid_value", json.dumps(guard["expression"]))
-        self.assertIn("Get_application", guard["runAfter"])
-        self.assertIn("Grant_application_access", guard["actions"])
-        self.assertNotIn("Grant_application_access", flow)
-
     def test_decision_grants_run_only_for_legacy_applications(self):
         flow = actions(notice.build_decision_created_clientdata(REFS))
         guard = flow["If_legacy_application_grants"]
@@ -80,17 +70,6 @@ class GroupModeFlowTest(unittest.TestCase):
             self.assertTrue(found)
             for action in found:
                 self.assertNotIn("statecode", action["inputs"]["parameters"]["$filter"])
-
-
-@patch.dict(os.environ, {"DECISIONFLOW_APPROVAL_GROUPS": "0"})
-class FlagOffParityTest(unittest.TestCase):
-    def test_legacy_flows_have_no_group_logic(self):
-        grant = access.build_grant_flow_clientdata()
-        decision = notice.build_decision_created_clientdata(REFS)
-        self.assertNotIn("approvalgroup", grant)
-        self.assertNotIn("approvalgroup", decision)
-        self.assertIn("Grant_application_access", actions(grant))
-        self.assertIn("Grant_decision_access_to_applicant", actions(decision))
 
 
 if __name__ == "__main__":

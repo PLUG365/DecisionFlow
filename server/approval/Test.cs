@@ -194,9 +194,133 @@ internal static class Test
             if (name == "ds_approvalgroup") Run("Update", patch, admin); else db.Update(patch);
         }
 
+        Entity NewCategory(Guid inGroup, string extra = null, object value = null)
+        {
+            var row = new Entity("ds_category");
+            row["ds_name"] = "追加カテゴリ";
+            row["ds_regulationtext"] = "規程";
+            row["ds_sortorder"] = 10;
+            if (inGroup != Guid.Empty) row["ds_approvalgroupid"] = Ref("ds_approvalgroup", inGroup);
+            if (extra != null) row[extra] = value;
+            return row;
+        }
+        Entity Rule(Guid id, string text)
+        {
+            var patch = Patch("ds_category", id);
+            patch["ds_regulationtext"] = text;
+            return patch;
+        }
+
+        // 2026-12-18 decision: every approver of a group edits that group's categories; nobody
+        // else does, and a category never moves to another group.
+        void Categories()
+        {
+            Guid rival = Guid.NewGuid(), temp = Guid.NewGuid();
+            var other = new Entity("ds_approvalgroup");
+            other["ds_name"] = "総務部";
+            other["ds_deciderid"] = Ref("systemuser", rival);
+            var rivalGroup = Run("Create", other, admin);
+            Check(db.Children("ds_category", "ds_approvalgroupid", rivalGroup) == 5);
+            var mine = db.Children("ds_category", "ds_approvalgroupid", group);
+
+            // Creating a group and its categories is one unit: if seeding fails, nothing remains.
+            int groups = db.Count("ds_approvalgroup"), categories = db.Count("ds_category"), teams = db.Count("team");
+            db.FailCreate = "ds_category";
+            var failing = new Entity("ds_approvalgroup");
+            failing["ds_name"] = "失敗するグループ";
+            failing["ds_deciderid"] = Ref("systemuser", rival);
+            Reject(() => Run("Create", failing, admin));
+            db.FailCreate = null;
+            Check(db.Count("ds_approvalgroup") == groups && db.Count("ds_category") == categories && db.Count("team") == teams);
+            // A client-tagged group creation is refused before anything is written.
+            var tagged = new Entity("ds_approvalgroup");
+            tagged["ds_name"] = "タグ付き";
+            tagged["ds_deciderid"] = Ref("systemuser", rival);
+            Reject(() => Run("Create", tagged, admin, "client"));
+            Check(db.Count("ds_approvalgroup") == groups && db.Count("ds_category") == categories);
+
+            // Creating: the group's approvers and admins, always inside a group.
+            Run("Create", NewCategory(group), lead);
+            Run("Create", NewCategory(group), second);
+            Run("Create", NewCategory(group), admin);
+            Check(db.Children("ds_category", "ds_approvalgroupid", group) == mine + 3);
+            Reject(() => Run("Create", NewCategory(group), rival));
+            Reject(() => Run("Create", NewCategory(group), author));
+            Reject(() => Run("Create", NewCategory(group), outsider));
+            Reject(() => Run("Create", NewCategory(Guid.Empty), lead));
+            Reject(() => Run("Create", NewCategory(Guid.Empty), admin));
+            Reject(() => Run("Create", NewCategory(Guid.NewGuid()), admin));
+            Reject(() => Run("Create", NewCategory(group, "ownerid", Ref("systemuser", rival)), lead));
+            Reject(() => Run("Create", NewCategory(group, "ds_accesslock", "x"), lead));
+            Check(db.Children("ds_category", "ds_approvalgroupid", group) == mine + 3);
+
+            // The internal seeding path cannot be claimed by a client or by SYSTEM with another tag.
+            var seedTag = Operation.InternalTag("ds_category", group);
+            Reject(() => Run("Create", NewCategory(group), outsider, seedTag));
+            Reject(() => db.Send("Create", NewCategory(group), FakeDb.System, 2, null, Operation.InternalTag("ds_category", rivalGroup)));
+            Reject(() => db.Send("Create", NewCategory(group), FakeDb.System, 2, null, seedTag, outsider));
+            Reject(() => db.Send("Create", NewCategory(group, "ds_accesslock", "x"), FakeDb.System, 2, null, seedTag));
+            Check(db.Children("ds_category", "ds_approvalgroupid", group) == mine + 3);
+
+            // Updating, including deactivation: same people, same group.
+            var editable = db.First("ds_category", "ds_approvalgroupid", rivalGroup);
+            Run("Update", Rule(editable, "総務の規程v2"), rival);
+            Run("Update", Rule(editable, "総務の規程v3"), admin);
+            Reject(() => Run("Update", Rule(editable, "改変"), lead));
+            Reject(() => Run("Update", Rule(editable, "改変"), second));
+            Reject(() => Run("Update", Rule(editable, "改変"), author));
+            Check(Row("ds_category", editable).GetAttributeValue<string>("ds_regulationtext") == "総務の規程v3");
+            var off = Patch("ds_category", editable);
+            off["statecode"] = new OptionSetValue(1);
+            off["statuscode"] = new OptionSetValue(2);
+            Run("Update", off, rival);
+            var on = Patch("ds_category", editable);
+            on["statecode"] = new OptionSetValue(0);
+            on["statuscode"] = new OptionSetValue(1);
+            Run("Update", on, rival);
+            var same = Rule(editable, "総務の規程v4");
+            same["ds_approvalgroupid"] = Ref("ds_approvalgroup", rivalGroup);
+            Run("Update", same, rival);
+            foreach (var actor in new[] { rival, admin }) {
+                var move = Patch("ds_category", editable);
+                move["ds_approvalgroupid"] = Ref("ds_approvalgroup", group);
+                Reject(() => Run("Update", move, actor));
+                var drop = Patch("ds_category", editable);
+                drop["ds_approvalgroupid"] = null;
+                Reject(() => Run("Update", drop, actor));
+            }
+            var owner = Patch("ds_category", editable);
+            owner["ownerid"] = Ref("systemuser", rival);
+            Reject(() => Run("Update", owner, rival));
+            Check(Id(Row("ds_category", editable), "ds_approvalgroupid") == rivalGroup);
+
+            // A removed approver loses it at once.
+            var membership = new Entity("ds_approvalmember");
+            membership["ds_name"] = "承認メンバー";
+            membership["ds_approvalgroupid"] = Ref("ds_approvalgroup", rivalGroup);
+            membership["ds_userid"] = Ref("systemuser", temp);
+            var tempRow = Run("Create", membership, admin);
+            Run("Update", Rule(editable, "一時メンバーの修正"), temp);
+            var leave = Patch("ds_approvalmember", tempRow);
+            leave["statecode"] = new OptionSetValue(1);
+            Run("Update", leave, admin);
+            Reject(() => Run("Update", Rule(editable, "外された後の修正"), temp));
+            Reject(() => Run("Create", NewCategory(rivalGroup), temp));
+
+            // Legacy categories without a group are not edited by anyone (they are deleted).
+            var legacy = db.Seed("ds_category", "ds_name", "一般申請");
+            Reject(() => Run("Update", Rule(legacy, "改変"), admin));
+            Reject(() => Run("Update", Rule(legacy, "改変"), lead));
+        }
+        static Guid Id(Entity e, string key)
+        {
+            var reference = e.GetAttributeValue<EntityReference>(key);
+            return reference == null ? Guid.Empty : reference.Id;
+        }
+
         public void Run()
         {
-            category = db.Seed("ds_category", "ds_regulationtext", "規程v1");
+            db.Managers.Add(admin);
             approve = db.Seed("ds_decisionoption", "ds_name", "承認");
             sendBack = db.Seed("ds_decisionoption", "ds_name", "差し戻し");
             var g = new Entity("ds_approvalgroup");
@@ -206,12 +330,19 @@ internal static class Test
             Member(second);
             Check(db.TeamMembers(group).SetEquals(new[] { lead, second }));
 
+            // 2026-12-18 decision: every group starts with the five standard categories.
+            Check(db.Children("ds_category", "ds_approvalgroupid", group) == 5);
+            category = db.First("ds_category", "ds_approvalgroupid", group);
+            var regulation = Row("ds_category", category).GetAttributeValue<string>("ds_regulationtext");
+            Check(!String.IsNullOrWhiteSpace(regulation));
+            Categories();
+
             // Duplicate active memberships are refused so a removal cannot leave one behind.
             Reject(() => Member(second));
 
             var app = NewApplication(lead);
             Submit(app);
-            Check(Row("ds_application", app).GetAttributeValue<string>("ds_regulationsnapshot") == "規程v1");
+            Check(Row("ds_application", app).GetAttributeValue<string>("ds_regulationsnapshot") == regulation);
             Check(db.HasShare("ds_application", app, db.Team(group)));
 
             // Internal writes: a tag alone is forgeable, SYSTEM alone is not row-scoped.
@@ -375,6 +506,8 @@ internal static class Test
             var relinked = Patch("ds_application", app);
             relinked["ds_categoryid"] = Ref("ds_category", category);
             db.Update(relinked);
+            // 2026-12-18 decision: an application takes a category of its own group only,
+            // never one without a group (legacy) or one of another group.
             var unscoped = Patch("ds_category", category);
             unscoped["ds_approvalgroupid"] = null;
             db.Update(unscoped);
@@ -382,6 +515,14 @@ internal static class Test
             SetState("ds_approvalgroup", group, 0);
             Reject(() => NewApplication(lead));
             SetState("ds_category", category, 0);
+            Reject(() => NewApplication(lead));
+            var foreign = Patch("ds_category", category);
+            foreign["ds_approvalgroupid"] = Ref("ds_approvalgroup", Guid.NewGuid());
+            db.Update(foreign);
+            Reject(() => NewApplication(lead));
+            var rescoped = Patch("ds_category", category);
+            rescoped["ds_approvalgroupid"] = Ref("ds_approvalgroup", group);
+            db.Update(rescoped);
             var draft = NewApplication(lead);
             SetState("ds_approvalgroup", group, 1);
             Reject(() => Submit(draft));
@@ -397,59 +538,8 @@ internal static class Test
             Message(app, lead, 100000000);
             Reject(() => Message(app, outsider, 100000000));
 
-            var identity = Guid.NewGuid();
-            var account = Patch("systemuser", second);
-            account["azureactivedirectoryobjectid"] = identity;
-            account["domainname"] = "test-decider";
-            db.Create(account);
-            var card = new Entity("ds_decisioncard");
-            card["ds_name"] = "判断カード";
-            card["ds_applicationid"] = Ref("ds_application", app);
-            Reject(() => Run("Create", card, second));
-            Func<Entity> issue = () => {
-                var item = new Entity("ds_decisioncard");
-                item["ds_applicationid"] = Ref("ds_application", app);
-                item["ds_status"] = new OptionSetValue(100000000);
-                item["ds_cardinstanceid"] = Guid.NewGuid().ToString();
-                item["ds_actoraadobjectid"] = identity.ToString();
-                item["ds_actorupn"] = "test-decider";
-                item["ds_issuedat"] = DateTime.UtcNow;
-                return item;
-            };
-            Reject(() => Run("Create", issue(), lead));
-            Reject(() => Run("Create", issue(), author));
-            var spoof = issue();
-            spoof["ds_actoraadobjectid"] = Guid.NewGuid().ToString();
-            Reject(() => Run("Create", spoof, second));
-            var issued = Run("Create", issue(), second);
-            Check(Row("ds_decisioncard", issued).GetAttributeValue<EntityReference>("ownerid").Id == second);
-            Func<Entity> consume = () => {
-                var patch = Patch("ds_decisioncard", issued);
-                patch["ds_status"] = new OptionSetValue(100000001);
-                patch["ds_consumedat"] = DateTime.UtcNow;
-                return patch;
-            };
-            Reject(() => Run("Update", consume(), lead));
-            Reject(() => Run("Delete", Patch("ds_decisioncard", issued), second));
-            var cardTamper = consume();
-            cardTamper["ds_actorupn"] = "other";
-            Reject(() => Run("Update", cardTamper, second));
-            Run("Update", consume(), second);
-            Reject(() => Run("Update", consume(), second));
-            issued = Run("Create", issue(), second);
-            var supersede = Patch("ds_decisioncard", issued);
-            supersede["ds_status"] = new OptionSetValue(100000002);
-            supersede["ds_supersededat"] = DateTime.UtcNow;
-            Run("Update", supersede, second);
-            Reject(() => Run("Update", consume(), second));
-            issued = Run("Create", issue(), second);
-            var oldCard = Patch("ds_decisioncard", issued);
-            oldCard["createdon"] = DateTime.UtcNow.AddDays(-1);
-            db.Update(oldCard);
-
             // Sending back clears the submitted regulation and withdraws group access.
             var sentBack = Decide(app, second, sendBack);
-            Reject(() => Run("Create", issue(), second));
             var returned = Row("ds_application", app);
             Check(returned.GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Draft);
             Check(returned.GetAttributeValue<string>("ds_regulationsnapshot") == null);
@@ -480,28 +570,37 @@ internal static class Test
             Check(!db.HasShare("ds_decision", sentBack, outsider));
             Check(!db.HasShare("ds_application", app, outsider));
 
-            // Legacy applications (no group) keep their previous behaviour.
+            // 2026-12-18 decision: legacy applications (no group) and orphaned rows are gone,
+            // so nothing passes unchecked any more.
             var legacyA = db.Seed("ds_application", "ds_name", "旧案件A");
             var legacyB = db.Seed("ds_application", "ds_name", "旧案件B");
-            var legacyCard = new Entity("ds_decisioncard");
-            legacyCard["ds_name"] = "判断カード";
-            legacyCard["ds_applicationid"] = Ref("ds_application", legacyA);
-            Run("Create", legacyCard, outsider);
+            var legacyPost = new Entity("ds_message");
+            legacyPost["ds_name"] = "投稿";
+            legacyPost["ds_body"] = "本文";
+            legacyPost["ds_kind"] = new OptionSetValue(100000000);
+            legacyPost["ds_applicationid"] = Ref("ds_application", legacyA);
+            Reject(() => Run("Create", legacyPost, outsider));
             var legacyMessage = db.Seed("ds_message", "ds_applicationid", Ref("ds_application", legacyA));
             var move = Patch("ds_message", legacyMessage);
             move["ds_applicationid"] = Ref("ds_application", legacyB);
-            Run("Update", move, outsider);
+            Reject(() => Run("Update", move, outsider));
             var steal = Patch("ds_message", legacyMessage);
             steal["ds_applicationid"] = Ref("ds_application", app);
             Reject(() => Run("Update", steal, author));
+            var legacyEdit = Patch("ds_application", legacyA);
+            legacyEdit["ds_body"] = "書き換え";
+            Reject(() => Run("Update", legacyEdit, outsider));
+            var adopt = Patch("ds_application", legacyA);
+            adopt["ds_approvalgroupid"] = Ref("ds_approvalgroup", group);
+            Reject(() => Run("Update", adopt, admin));
             var dangling = new Entity("ds_message");
             dangling["ds_name"] = "親なし";
             dangling["ds_body"] = "本文";
             dangling["ds_applicationid"] = Ref("ds_application", Guid.NewGuid());
             Reject(() => Run("Create", dangling, outsider));
             var orphan = db.Seed("ds_participant", "ds_applicationid", Ref("ds_application", Guid.NewGuid()));
-            Run("Delete", Patch("ds_participant", orphan), outsider);
-            Check(db.Count("ds_participant") == 1);
+            Reject(() => Run("Delete", Patch("ds_participant", orphan), outsider));
+            Check(db.Exists("ds_participant", orphan));
 
             // 2026-12-16 decision (docs/AI_DECISION_GROUP_ONLY.md): AI decisions draw on the
             // group's past cases, so only the approval group reads them.
@@ -579,6 +678,9 @@ internal static class Test
             var regroupApp = Patch("ds_application", reviewed);
             regroupApp["ds_approvalgroupid"] = Ref("ds_approvalgroup", otherGroup);
             regroupApp["ds_deciderid"] = Ref("systemuser", outsider);
+            // The category must belong to the new group too (2026-12-18 decision).
+            Reject(() => Run("Update", regroupApp, author));
+            regroupApp["ds_categoryid"] = Ref("ds_category", db.First("ds_category", "ds_approvalgroupid", otherGroup));
             Run("Update", regroupApp, author);
             Submit(reviewed);
             Check(db.Children("ds_aidecision", "ds_applicationid", reviewed) == 0);
@@ -597,8 +699,11 @@ internal static class Test
             Reject(() => AiDecision(Guid.NewGuid(), lead));
 
             // A grouped decision still finalizes normally.
+            var history = db.First("ds_delegationhistory", "ds_applicationid", app);
+            Check(!db.HasShare("ds_delegationhistory", history, db.Team(group)));
             Submit(app);
-            Reject(() => Run("Update", consume(), second));
+            // 2026-12-18 decision: resubmitting shares the delegation history with the team again.
+            Check(db.HasShare("ds_delegationhistory", history, db.Team(group)));
 
             // 2026-12-15 decision: no self-approval, even for an applicant who is an approver.
             Member(author);
@@ -685,15 +790,12 @@ internal static class Test
             Reject(() => InCascade("Delete", Patch("ds_message", first), target, author));
             Check(db.Exists("ds_message", first));
 
-            // Legacy applications: drafts go with their conversation, decided ones are kept.
+            // Legacy applications are never deleted through the app either; the one-off cleanup
+            // (2026-12-18) runs with the steps paused.
             var legacyDraft = db.Seed("ds_application", "ds_stage", new OptionSetValue(Policy.Draft));
             db.Seed("ds_message", "ds_applicationid", Ref("ds_application", legacyDraft));
-            Run("Delete", Patch("ds_application", legacyDraft), outsider);
-            Check(db.Children("ds_message", "ds_applicationid", legacyDraft) == 0);
-            var legacyDone = db.Seed("ds_application", "ds_stage", new OptionSetValue(Policy.Decided));
-            db.Seed("ds_decision", "ds_applicationid", Ref("ds_application", legacyDone));
-            Reject(() => Run("Delete", Patch("ds_application", legacyDone), outsider));
-            Check(db.Children("ds_decision", "ds_applicationid", legacyDone) == 1);
+            Reject(() => Run("Delete", Patch("ds_application", legacyDraft), outsider));
+            Check(db.Children("ds_message", "ds_applicationid", legacyDraft) == 1);
         }
     }
 
@@ -708,9 +810,13 @@ internal static class Test
         internal static readonly Guid Unit = Guid.NewGuid(), System = Guid.NewGuid();
         static readonly HashSet<string> Registered = new HashSet<string> {
             "ds_approvalgroup", "ds_approvalmember", "ds_application", "ds_message", "ds_mention",
-            "ds_participant", "ds_applicationresource", "ds_decision", "ds_decisioncard", "ds_delegationrequest",
-            "ds_aidecision",
+            "ds_participant", "ds_applicationresource", "ds_decision", "ds_delegationrequest",
+            "ds_aidecision", "ds_category",
         };
+        // Makes every Create of this table fail, to check that a whole request rolls back.
+        internal string FailCreate;
+        // Users who can write approval groups (ds_Admin, System Administrator) through their roles.
+        internal readonly HashSet<Guid> Managers = new HashSet<Guid>();
         readonly Dictionary<string, Dictionary<Guid, Entity>> rows = new Dictionary<string, Dictionary<Guid, Entity>>();
         readonly Dictionary<string, AccessRights> shares = new Dictionary<string, AccessRights>();
 
@@ -767,7 +873,6 @@ internal static class Test
             new[] { "ds_application", "ds_participant", "ds_applicationid", "Cascade" },
             new[] { "ds_application", "ds_applicationresource", "ds_applicationid", "Cascade" },
             new[] { "ds_application", "ds_decision", "ds_applicationid", "Cascade" },
-            new[] { "ds_application", "ds_decisioncard", "ds_applicationid", "Cascade" },
             new[] { "ds_application", "ds_delegationrequest", "ds_applicationid", "Cascade" },
             new[] { "ds_application", "ds_delegationhistory", "ds_applicationid", "Cascade" },
             new[] { "ds_application", "ds_aidecision", "ds_applicationid", "Cascade" },
@@ -833,6 +938,8 @@ internal static class Test
                 return id;
             }
             if (hooked) Hook(message, target, user, initiating, depth, parent, shared, 20, id);
+            if (message == "Create" && target.LogicalName == FailCreate)
+                throw new InvalidPluginExecutionException("Simulated failure");
             if (message == "Create") id = Create(target);
             else Update(target);
             if (hooked) Hook(message, target, user, initiating, depth, parent, shared, 40, id);
@@ -931,6 +1038,13 @@ internal static class Test
                     Nested("Update", update.Target, update.Parameters.Contains("tag") ? (string)update.Parameters["tag"] : null);
                     return new Microsoft.Xrm.Sdk.Messages.UpdateResponse();
                 }
+                var create = request as Microsoft.Xrm.Sdk.Messages.CreateRequest;
+                if (create != null) {
+                    var created = new Microsoft.Xrm.Sdk.Messages.CreateResponse();
+                    created.Results["id"] = Nested("Create", create.Target,
+                        create.Parameters.Contains("tag") ? (string)create.Parameters["tag"] : null);
+                    return created;
+                }
                 return db.Execute(request);
             }
             public void Associate(string entityName, Guid entityId, Relationship relationship, EntityReferenceCollection relatedEntities) { throw new NotSupportedException(); }
@@ -990,6 +1104,16 @@ internal static class Test
                             AccessMask = s.Value,
                         };
                     }).ToArray();
+                return response;
+            }
+            // Role-based access only: a manager may write any approval group, nobody else may.
+            var principal = request as RetrievePrincipalAccessRequest;
+            if (principal != null) {
+                var response = new RetrievePrincipalAccessResponse();
+                bool manager = principal.Target.LogicalName == "ds_approvalgroup" && Managers.Contains(principal.Principal.Id);
+                response.Results["AccessRights"] = manager
+                    ? AccessRights.ReadAccess | AccessRights.WriteAccess
+                    : AccessRights.ReadAccess;
                 return response;
             }
             var grant = request as GrantAccessRequest;

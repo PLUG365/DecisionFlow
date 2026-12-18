@@ -32,7 +32,26 @@ export const queryKeys = {
   data: ["decisionflow", "data"] as const,
   currentUser: ["decisionflow", "currentUser"] as const,
   isAdmin: ["decisionflow", "isAdmin"] as const,
+  appBaseUrl: ["decisionflow", "appBaseUrl"] as const,
 };
+
+export function useAppBaseUrlStatus(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.appBaseUrl,
+    queryFn: () => DataverseService.getAppBaseUrlStatus(),
+    enabled,
+  });
+}
+
+export function useUpsertAppBaseUrl() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (url?: string) => DataverseService.upsertAppBaseUrl(url),
+    onSuccess: (nextStatus) => {
+      queryClient.setQueryData(queryKeys.appBaseUrl, nextStatus);
+    },
+  });
+}
 
 export function useDecisionFlowData() {
   return useQuery({

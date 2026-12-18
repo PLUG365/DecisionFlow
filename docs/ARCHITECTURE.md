@@ -11,7 +11,7 @@
 > 一覧を足すときは、**その一覧を参照している節も一緒に探すこと。**
 >
 > **未確認のまま**: データモデル（2章）、UI 設計の 3.1 / 3.3〜3.5、
-> セキュリティロール定義（8.2）、Copilot Studio のトピック設計。
+> セキュリティロール定義（8.2）。
 
 ---
 
@@ -24,7 +24,6 @@
 | **Dataverse**                  | 申請・会話・判断・関係者・カテゴリの一元管理 | リレーショナル / 行レベルセキュリティ / 監査が必須             |
 | **Code Apps**                  | 申請者UI / 判断者UI / 経営ダッシュボード     | 判断キュー・スレッドUI・負荷チャート等カスタムビジュアルが必要 |
 | **Power Automate**             | イベント駆動の通知・リマインド・AI 判断生成  | 確定的フロー処理                                               |
-| **Copilot Studio**             | DecisionFlow Assistant                       | 判断待ち一覧 / 申請概要 / 類似案件 / 判断ドラフト              |
 | **AI Builder (AI プロンプト)** | `DecisionRecommendation` による AI 判断生成、`ResourceDescription` / `ResourceDescriptionText` による関連資料の説明生成 | フローから再利用 + 構造化 JSON 出力                            |
 
 ### 1.2 全体アーキテクチャ
@@ -48,7 +47,6 @@ flowchart TB
         T6[("ds_category<br/>カテゴリ<br/>レギュレーション")]
         T7[("ds_decisionoption<br/>判断選択肢")]
         T8[("ds_applicationresource<br/>関連資料")]
-        T9[("ds_decisioncard<br/>Adaptive Card発行")]
     end
 
     subgraph PA["Power Automate"]
@@ -58,13 +56,6 @@ flowchart TB
         F4["④メンション通知"]
         F5["⑤AI判断生成<br/>判断者が開いたとき/手動更新"]
         F6["⑥資料の説明生成<br/>説明を生成ボタン"]
-    end
-
-    subgraph CS["Copilot Studio - DecisionFlow Assistant"]
-        A1["状況照会"]
-        A2["類似案件検索"]
-        A3["推奨判断提示"]
-        A4["関係者追加提案"]
     end
 
     subgraph AI["AI Builder Prompts"]
@@ -85,7 +76,6 @@ flowchart TB
     T1 -.スケジュール.-> F2
     T5 -.作成トリガー.-> F3
     T3 -.作成トリガー.-> F4
-    T9 -.カード発行/消費.-> T5
     UI -->|AI判断の材料（本人の権限で読む）| F5
 
     F1 -.Teamsチャネル設定時.-> E1
@@ -107,12 +97,6 @@ flowchart TB
     P3 -->|抽出テキスト| P4
     P4 -->|説明文| UI
 
-    CS -->|ナレッジ参照| DV
-    CS -->|判断確定ツール| DV
-    CS -->|ツール呼び出し| P2
-
-    UI -->|チャット| CS
-    E1 -.エージェント公開.-> CS
 ```
 
 ---
@@ -205,7 +189,7 @@ erDiagram
 | `ds_delegationrequest`   | 担当変更要求     | 操作要求           | 申請(Lookup), 変更先判断者(Lookup→SystemUser), 変更前判断者, 状態, 処理日時, 結果                                                                          |
 | `ds_delegationhistory`   | 担当変更履歴     | 監査履歴           | 要求・申請・実行者・変更前/後判断者(Lookup), 結果, 詳細, 処理日時                                                                                           |
 | `ds_category`            | カテゴリ         | マスタ             | 名称, 説明, 推奨フォーマット(Memo), レギュレーション(Memo)。カテゴリごとに1つのAI判断用確認観点を保持する                                                 |
-| `ds_decisionoption`      | 判断選択肢       | 固定システムマスタ | 名称, 説明, 並び順。固定値は `承認` / `却下` / `差し戻し`。フロー・Copilot Studio・Adaptive Card が名称で参照するため、運用中に追加・名称変更・削除しない |
+| `ds_decisionoption`      | 判断選択肢       | 固定システムマスタ | 名称, 説明, 並び順。固定値は `承認` / `却下` / `差し戻し`。フローとプラグインが名称で参照するため、運用中に追加・名称変更・削除しない |
 | `SystemUser`             | システムユーザー | 標準               | （申請者 = `createdby` で取得、判断者・関係者は Lookup）                                                                                                  |
 
 <!-- markdownlint-enable MD060 -->
@@ -341,7 +325,7 @@ erDiagram
 
 **判断選択肢** (`ds_decisionoption`): 承認 / 却下 / 差し戻し
 
-`ds_decisionoption` は固定システムマスタとして扱う。Code Apps、Power Automate、Copilot Studio、Adaptive Card 判断確定処理はこの3名称を契約として参照するため、通常運用で追加・名称変更・削除しない。判断コメント内で条件や追加確認事項を表現し、判断選択肢そのものは増やさない。
+`ds_decisionoption` は固定システムマスタとして扱う。Code Apps、Power Automate、プラグインはこの3名称を契約として参照するため、通常運用で追加・名称変更・削除しない。判断コメント内で条件や追加確認事項を表現し、判断選択肢そのものは増やさない。
 
 通常のソリューションエクスポートでは `ds_category` / `ds_decisionoption` のテーブル定義は含まれるが、通常テーブルの行データは含まれない。ソリューションインポート版では、Code Apps 初回起動時に `ds_category` が空の場合は初期カテゴリと初期レギュレーションを作成し、`ds_decisionoption` は固定3件の不足分を自動補完する。
 
@@ -405,23 +389,17 @@ erDiagram
 
 | フロー名                             | 目的                                               | トリガー                                                                  |
 | ------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------------- |
-| `Participant_OnCreated_GrantAccess`  | 関係者追加時に対象申請を共有する                   | Dataverse: `ds_participant` 行追加                                        |
-| `Participant_PreDelete_RevokeAccess` | 関係者削除前に対象申請と判断結果の共有を外す       | Power Apps V2: Code Apps から申請 ID・ユーザー ID・関係者 ID を渡して起動 |
 | `Application_OnSubmitted`            | 申請提出時に判断者・関係者へ通知する               | Dataverse: `ds_application` 行変更                                        |
 | `Decision_OnCreated`                 | 判断確定時にステージ整合・判断結果共有・通知を行う | Dataverse: `ds_decision` 行追加                                           |
 | `Mention_OnCreated`                  | メンション対象ユーザーへ通知する                   | Dataverse: `ds_mention` 行追加                                            |
+| `Message_OnCreated`                  | コメント投稿時に申請者・判断者・関係者へ通知する   | Dataverse: `ds_message` 行追加                                            |
 | `Application_StalledReminder`        | 期限超過または停滞申請を判断者へリマインドする     | Recurrence: 毎朝 9:00 JST                                                 |
 | `Application_GenerateAiDecision`     | アプリが集めた材料で AI 判断を生成して返す（保存はアプリ） | Power Apps V2: 担当の判断者が申請を開いたとき / 「AI判断更新」ボタン |
-| `Application_DelegationRequest_OnCreated` | Submitted申請の判断担当を安全に変更する       | Dataverse: `ds_delegationrequest` 行追加                                  |
 | `ApplicationResource_DescribeLink`   | 関連資料の URL を読んで説明文を生成する（G13）     | Power Apps V2: Code Apps の「説明を生成」ボタン                           |
-| `post_application_message`           | エージェントが申請の会話へ投稿する                 | Copilot Studio エージェントのツール呼び出し                               |
-| `issue_decision_card`                | 判断確定用の Adaptive Card を発行する              | Copilot Studio エージェントのツール呼び出し                               |
-| `confirm_decision`                   | カードの submit を受けて `ds_decision` を作成する  | Copilot Studio エージェントのツール呼び出し                               |
-| `Get_ApplicationDetailUrl`           | 申請詳細の URL を環境変数から組み立てて返す        | Copilot Studio エージェントのツール呼び出し（`Skills` トリガー）          |
 
 <!-- markdownlint-enable MD060 -->
 
-**この表が正本。** 下3本は Copilot Studio 用の agent flow で、設計の詳細は 6.3 にある。
+**この表が正本。**
 
 > **本数を書かない。** 環境には他に、プラットフォームが環境作成時に入れる
 > マネージドの下書きフロー（`SLAInstanceMonitoringWarningAndExpiryFlow` など）も存在する。
@@ -435,32 +413,23 @@ erDiagram
 
 | フロー名                             | 主な条件                                                                                                | 主なアクション                                                                                                                                                                                                                                                                                                          | 必要な接続                                     |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `Participant_OnCreated_GrantAccess`  | `_ds_applicationid_value` と `_ds_userid_value` がある                                                  | Dataverse `PerformUnboundAction` で `Target` に対象 `ds_application` を渡し、`GrantAccess` を実行する。権限は `ReadAccess` + `AppendToAccess`                                                                                                                                                                           | Dataverse                                      |
-| `Participant_PreDelete_RevokeAccess` | 申請 ID とユーザー ID がある。`RevokeAccess` 成功後に Code Apps が `ds_participant` を削除する          | Dataverse `PerformUnboundAction` で対象 `ds_application` の共有を解除し、対象申請の既存 `ds_decision` 直接共有も解除する。成功/失敗を Code Apps に返す                                                                                                                                                                  | Dataverse                                      |
 | `Application_OnSubmitted`            | `ds_stage` が Submitted                                                                                 | 判断者と関係者を取得し、Outlook メール通知。関係者通知では判断者を除外し、判断者が `ds_participant` に登録済みでも同一メールを重複送信しない。Teams チャネル設定がある場合はチャネルにも投稿                                                                                                                            | Dataverse, Microsoft Teams, Office 365 Outlook |
 | `Decision_OnCreated`                 | 申請 Lookup がある                                                                                      | 申請、判断者、判断選択肢、関係者を取得する。判断選択肢から次ステージを導出し、`ds_application.ds_stage` を更新する。`差し戻し` の場合だけ `ds_submittedat` をクリアする。通知前に当該 `ds_decision` を申請者・関係者へ `ReadAccess` 共有し、共有後に Outlook メール通知。Teams チャネル設定がある場合はチャネルにも投稿 | Dataverse, Microsoft Teams, Office 365 Outlook |
 | `Mention_OnCreated`                  | 対象ユーザー Lookup がある、`ds_isread` が false                                                        | メッセージと申請を取得し、対象ユーザーへ Outlook メール通知。Teams チャネル設定がある場合はチャネルにも投稿                                                                                                                                                                                                             | Dataverse, Microsoft Teams, Office 365 Outlook |
+| `Message_OnCreated`                  | 申請 Lookup があり、System 投稿でない                                                                   | 申請と関係者を取得し、投稿者本人を除く申請者・判断者・関係者へ本文を含まない通知メールを送信する                                                                                                                                                                                                                      | Dataverse, Office 365 Outlook                  |
 | `Application_StalledReminder`        | `ds_stage` が Submitted、希望期限超過または `ds_submittedat` から 3 日以上経過。`modifiedon` は使わない | 対象申請ごとに判断者を取得し、Outlook メールで通知。Teams チャネル設定がある場合はチャネルにも投稿                                                                                                                                                                                                                      | Dataverse, Office 365 Outlook, Microsoft Teams |
-| `Application_GenerateAiDecision`     | 入力は材料の JSON 文字列1つ。Dataverse の読み書きはしない | `DecisionRecommendation` を実行し、結果の JSON を `message` に入れて返す。失敗時は `ok=false` を返す |
-| `Application_DelegationRequest_OnCreated` | 要求がPending、申請がSubmitted、実行者が現在担当または`ds_Admin`、変更先が有効な`DecisionFlow-Deciders` | `createdby`を実行者として再評価し、判断者を1名へ更新。要求と専用履歴へ結果を残し、成功後に新旧担当者と申請者へメール通知する。トリガー同時実行数は1。 | Dataverse, Office 365 Outlook |
+| `Application_GenerateAiDecision`     | 入力は材料の JSON 文字列1つ。Dataverse の読み書きはしない | `DecisionRecommendation` を実行し、結果の JSON を `message` に入れて返す。失敗時は `ok=false` を返す | AI Builder |
 | `ApplicationResource_DescribeLink` | サイト URL とファイルの指し方（パス、または共有リンクを符号化した `u!…`）が渡される | **呼び出した本人の資格で** SharePoint を読む。共有リンクは `_api/v2.0/shares` で解決し、25 MB 以下なら中身を取得。AI Builder `ResourceDescription` でテキストを抽出し、`ResourceDescriptionText` で説明文を書く。生成した説明は Code Apps 側で**説明欄の末尾に追記**する（上書きしない） | SharePoint（**invoker**）, Dataverse, AI Builder |
-| `post_application_message` | 実行者がサインイン中の本人（invoker・`EqualUserId`）と一致し、本文が空でなく、申請が存在すること。承認グループを指定した申請は承認プラグインが投稿権限を判定する | 認証済みユーザー変数から実行者を取得し、本人の権限で `ds_message` を作成する。[書き込み境界](AGENT_WRITE_BOUNDARY.md)・[導入手順 9-4](DEPLOY_SETUP.md) を参照 | Dataverse |
 
 <!-- markdownlint-enable MD060 -->
 
 補足: `Application_OnSubmitted` は Dataverse トリガーの `subscriptionRequest/message: 4`（Create or Update）を使う。これにより、新規作成時点で Submitted の申請と、既存申請が Submitted に更新されたケースを 1 本のフローで扱う。申請作成時に判断者も `ds_participant` の Decider ロールで登録されるため、参加者ループ側では判断者 Lookup と一致するユーザーを除外する。
 
-### 4.3 アクセス制御フローの詳細
+### 4.3 アクセス制御と Run only users の方針
 
-`Participant_OnCreated_GrantAccess` は、`ds_participant` が作成されたタイミングで対象ユーザーに申請レコードを共有する。
+承認グループ専用化に伴い、従来の `Participant_OnCreated_GrantAccess` / `Participant_PreDelete_RevokeAccess` / `Application_DelegationRequest_OnCreated` は撤去した（関係者共有と担当変更の権限検証はすべて同期 C# プラグイン `DecisionFlow.Approval` が処理する）。
 
-付与するアクセス権:
-
-- `ReadAccess`: 参加した申請を閲覧するため
-- `AppendToAccess`: 共有された申請を Lookup 先としてメッセージや関連リンクなどの従属レコードを作成できるようにするため
-
-`Participant_PreDelete_RevokeAccess` は、関係者削除前に Code Apps から明示的に呼び出す。
-Code Apps から呼ばれるフローの実行には、**Dataverse のセキュリティロール**（App Opener 相当。
+Code Apps から呼ばれるフロー（`Application_GenerateAiDecision` / `ApplicationResource_DescribeLink`）の実行には、**Dataverse のセキュリティロール**（App Opener 相当。
 `ds_Applicant` / `ds_Decider` / `ds_Admin` が満たす）**と Power Automate の Run only users の両方**が要る
 （`docs/DEPLOY_SETUP.md` 9-4）。編集権限（Owner）は開発・運用担当者に限定する。
 
@@ -468,17 +437,7 @@ Code Apps から呼ばれるフローの実行には、**Dataverse のセキュ�
 > Learn の制約表に記載が無いことを「不要」の根拠にしたのが誤りで、
 > 実行専用ユーザー未設定のフローは `install` が 403 になり呼び出せなかった。
 
-`Decision_OnCreated` は、判断結果 `ds_decision` が作成されたタイミングで当該判断レコードへの `ReadAccess` を申請者と関係者へ付与する。`ds_decision` は判断者が作成する子レコードのため、申請者が親申請を所有していても判断レコード自体は自動では読めない。通知メールを送る前に `GrantAccess` を実行し、申請者・関係者がリンク先の申請詳細で最新判断結果を読めるようにする。
-
-削除前 revoke の処理順:
-
-1. Code Apps が削除対象の `ds_participantid`、`ds_applicationid`、`systemuserid` を保持する
-2. Code Apps が Power Apps V2 トリガーの `Participant_PreDelete_RevokeAccess` を呼び出す
-3. フローが対象 `ds_application` に `RevokeAccess` を実行する
-4. フローが対象申請に紐づく既存 `ds_decision` を列挙し、削除対象ユーザーへの直接 `ReadAccess` を `RevokeAccess` する
-5. フローが成功/失敗を Code Apps に返す
-6. 成功時のみ Code Apps が `ds_participant` を削除する
-7. 失敗時は関係者レコードを残し、ユーザーにエラーを表示する
+`Decision_OnCreated` は、判断結果 `ds_decision` が作成されたタイミングで、通知前にステージ整合を取り、メール・Teams 通知を行う（承認グループ方式での閲覧共有はグループチームおよびプラグインの `GrantAccess` による行共有で担保する）。
 
 ### 4.4 通知フローの本文方針
 
@@ -497,8 +456,7 @@ Code Apps から呼ばれるフローの実行には、**Dataverse のセキュ�
 
 | 環境変数スキーマ名          | 用途                                                                                                                         |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `ds_DecisionFlowAppBaseUrl` | Outlook メールの「申請を開く」リンクの Code Apps URL ベース／Copilot Studio エージェントの `Get_ApplicationDetailUrl` 解決元 |
-| `ds_CopilotTeamsAppId`      | Outlook メールの「申請について相談する」Teams チャットリンクの botChannelRegistrationAppId                                   |
+| `ds_DecisionFlowAppBaseUrl` | Outlook メールの「申請を開く」リンクの Code Apps URL ベース |
 
 ソリューションインポート先では、この 2 つを対象環境の値に設定する。チャット起動プロンプトには Code Apps URL を含めず、申請タイトルだけを渡す。
 
@@ -589,38 +547,9 @@ code interpreter が要る。だが入れるとモデルが黙る。**この2つ
 
 ---
 
-## 6. Copilot Studio エージェント
+## 6. DecisionFlow アシスタントの読み取り権限
 
-### 6.1 エージェント仕様
-
-| 項目       | 値                              |
-| ---------- | ------------------------------- |
-| 名前       | DecisionFlow Assistant          |
-| スキーマ名 | `ds_DecisionFlowAssistant`      |
-| モード     | 生成オーケストレーション        |
-| 公開先     | Teams / Microsoft 365 Copilot   |
-| 認証       | Microsoft Entra ID ユーザー認証 |
-
-### 6.2 主要なユースケース
-
-| ユーザー発話例                     | エージェントの動作                                         |
-| ---------------------------------- | ---------------------------------------------------------- |
-| 「判断待ちの申請を教えて」         | 提出済み申請を利用者の参照可能範囲で一覧表示               |
-| 「この申請の概要を教えて」         | 申請本文・AI申請概要・会話履歴から背景、目的、論点を要約   |
-| 「関連資料リンクを教えて」         | `ds_applicationresource` のリンクを一覧表示                |
-| 「過去の類似案件は？」             | 過去の判断済み申請と判断理由を検索し、共通点・相違点を提示 |
-| 「判断コメントのドラフトを作って」 | 推奨判断、根拠、リスク、判断コメント案を生成               |
-| 申請情報が不足している             | Code Apps の申請リンクまたは申請タイトルの貼り付けを促す   |
-
-### 6.3 ツール構成
-
-- **ナレッジ**: Dataverse `ds_application` / `ds_message` / `ds_applicationresource` / `ds_decision` / `ds_decisionoption`
-- **判断確定ツール**: Generative Orchestration は維持し、判断確定カードの表示・submit 受信だけ専用 Adaptive Card Topic で扱う。Power Automate agent flow は `issue_decision_card` と `confirm_decision` を提供する。
-- **申請詳細リンクツール**: Power Automate agent flow `Get_ApplicationDetailUrl` を `Skills` トリガーで提供する。エージェントは申請を案内するときにこのツールを呼び出し、戻り値の `applicationUrl` をユーザーに提示する。ツールは `ds_DecisionFlowAppBaseUrl` を Dataverse の `environmentvariabledefinitions` / `environmentvariablevalues` から実行時解決し、`?deepLink=%2Fapplications%2F{applicationId}` を付加する。環境変数未設定時は空文字列を返し、エージェントは Code Apps の申請詳細画面で確認するよう案内する。Instructions に固定 URL は埋め込まない。
-- **会話投稿ツール**: Power Automate agent flow `post_application_message` を提供する。**実行者はエージェントの推論ではなく認証済みユーザー変数（`System.User.Id` / `System.User.PrincipalName`）から渡す。** 会話本文から組み立ててはならない。許可する操作の範囲は [AGENT_WRITE_BOUNDARY.md](AGENT_WRITE_BOUNDARY.md)
-- **カード責務**: Adaptive Card JSON は Copilot Studio 側に保持し、schema 1.5 と `Action.Submit` のみを使う。Power Automate はカード表示 JSON を所有しない。
-- **正本イベント**: Copilot Studio のカード処理は `ds_decision` を作成し、`ds_application` を直接更新しない。案件ステージ・通知は `Decision_OnCreated` に委譲する。
-- **通知連携**: `Application_OnSubmitted` / `Application_StalledReminder` の Outlook メールに、Teams エージェント会話へのディープリンクを追加可能。リンク設定はソリューション環境変数 `ds_DecisionFlowAppBaseUrl` / `ds_CopilotTeamsAppId` から実行時に読み取る。
+Teams / Microsoft 365 Copilot の `ds_decisionflow_v2` は、Dataverse MCP に利用者本人の資格（`authMode: Invoker`）で接続する。本人が閲覧できるデータを対象に、`allowedTools` で `read_query`、`search`、`describe` の3つだけを許可する。作成・更新・削除や任意の API 呼び出しは許可しない。書き込みの依頼には、環境変数 `ds_DecisionFlowAppBaseUrl` から取得したアプリリンクを案内する。アプリ内の AI は AI Builder のプロンプトを使う。
 
 ---
 
@@ -636,7 +565,6 @@ sequenceDiagram
     participant Flow as Power Automate
     participant AI as AI Builder
     participant SP as SharePoint
-    participant CS as Copilot Studio
 
     申->>App: 申請作成
     App->>DV: ds_application 作成
@@ -696,38 +624,38 @@ sequenceDiagram
 
 `ds_applicationresource` は申請に紐づく根拠資料のため、`ds_application` と同等の閲覧範囲を適用する。
 
-### 8.3 判断者の管理: M365 グループ + Dataverse グループチーム
+### 8.3 ロール割り当ての運用推奨: Entra ID セキュリティグループ + Dataverse グループチーム
+
+**ロール付与は「1回きり」、承認グループとメンバーの管理はアプリ画面で行う**二層運用を推奨する（Entra グループが不要な小規模環境では個別ユーザーへの直接割り当てでも同じ）。
 
 ```mermaid
 flowchart LR
-    A[Teams チーム作成] --> B[M365 グループ<br/>DecisionFlow-Deciders]
-    B --> C[Dataverse グループチーム<br/>自動同期]
-    C --> D[ds_Decider ロール付与]
-    E[ユーザーをグループに追加] --> B
-    D -.Org Read.-> F[全申請を閲覧可能]
+    A1[Entra セキュリティグループ<br/>申請者グループ] --> T1[Dataverse グループチーム<br/>ds_Applicant + Basic User]
+    A2[Entra セキュリティグループ<br/>判断者グループ] --> T2[Dataverse グループチーム<br/>ds_Decider + Basic User]
+    A2 --> R2[Run only users へも共用可]
+    U[アプリで承認グループ・メンバーを追加] -.アプリ内操作のみ.-> G[プラグインがアクセスチーム自動同期]
 ```
 
-**運用手順**:
+**推奨手順**:
 
-1. Teams で「DecisionFlow-Deciders」チームを作成（M365 グループが自動生成）
-2. Power Apps 管理センターで Dataverse グループチームを作成し、当該 M365 グループと紐付け（メンバーシップ種別: Members and guests）
-3. グループチームに `ds_Decider` ロールを付与
-4. 以降、Teams にメンバー追加するだけで判断者権限が付与される
+1. Entra ID で「DecisionFlow 利用者（`ds_Applicant`）」「DecisionFlow 判断者（`ds_Decider`）」のセキュリティグループを用意する（または既存の部署／全社グループを流用）。
+2. Power Platform 管理センターでそれぞれに紐付く **Dataverse グループチーム**を作成し、`Basic ユーザー` と `ds_Applicant` / `ds_Decider` ロールを付与しておく。
+3. 以後、アプリ上で新しい承認グループ（総務・経理など）や承認メンバーを増やしても、利用者が上記の判断者／利用者グループチームに入っていれば **セキュリティロールを追加で配り直す必要はない**（閲覧範囲の分離は、アプリ上の承認グループメンバー登録に応じてプラグインが自動同期するアクセスチームで制御される）。
+4. Flow の Run only users（2 本: `Application_GenerateAiDecision` / `ApplicationResource_DescribeLink`）にも上記の利用者グループを指定すると、管理対象が 1 箇所に揃う。
 
 ### 8.4 申請者の閲覧範囲
 
 - 申請者は **自分の申請のみ閲覧可能**（他者の過去申請は見えない）
 - 関係者に追加された場合のみ、当該申請を案件単位で閲覧可能
-  - Power Automate で対象ユーザーに **`Share` API**（GrantAccess）で当該申請レコードへの Read 権を付与
-  - `ds_application` から子テーブル（`ds_participant`, `ds_message`, `ds_decision`, `ds_applicationresource`）への リレーションは Cascade Share が設定されており、申請の共有時に既存子レコードも自動的に共有される（`scripts/migrate_cascade_share.py` で適用）
-    - 判断結果 `ds_decision` は判断作成時にも申請者・関係者へ直接 `ReadAccess` を付与する。これにより、申請共有後に作成された判断結果もリンク先で読める
-  - 関係者削除時は、Code Apps が削除前に Power Automate を呼び出して `Share` を Revoke し、成功後に `ds_participant` を削除
+  - 同期プラグイン `DecisionFlow.Approval` が `ds_participant` の追加時に当該申請レコードへの `ReadAccess` + `AppendAccess` + `AppendToAccess` を自動共有（`GrantAccess`）する
+  - `ds_application` から子テーブル（`ds_participant`, `ds_message`, `ds_decision`, `ds_applicationresource`）へのリレーションは Cascade Share が設定されており、申請の共有時に既存子レコードも自動的に共有される（`ds_aidecision` は申請者と共有しない）
+  - 関係者削除時は、同期プラグインが削除前チェックおよび共有解除（`RevokeAccess`）を同一トランザクションで実行する
 
 ### 8.5 関係者参加と通知
 
 - 申請者・判断者は申請作成時に自動で `ds_participant` に登録（それぞれ Applicant / Decider ロール）
 - メンションだけでは `ds_participant` への自動追加や `Share` 付与は行わず、通知と既読管理だけを行う
-- 関係者として閲覧権を付与する場合は、申請詳細の関係者追加操作で `ds_participant` を Contributor ロールで作成し、`Participant_OnCreated_GrantAccess` で対象申請を共有する
+- 関係者として閲覧権を付与する場合は、申請詳細の関係者追加操作で `ds_participant` を Contributor ロールで作成し、同期プラグインで対象申請を自動共有する
 - 関係者追加時は `addParticipantWithMention` メソッドが System メッセージと Mention を作成し、追加対象者に通知する。Mention の `ownerid` は target ユーザーに設定され、本人が既読化できるようにしている
 - マスタ管理画面は全ユーザーに表示する。`ds_category` は `ds_Admin` / `ds_Decider` のみ追加・編集・削除でき、申請者はカテゴリ別レギュレーションを読取り専用で参照する。`ds_decisionoption` は固定システムマスタとして全ロール参照のみとし、追加・編集・削除しない
 
@@ -767,29 +695,36 @@ Graph の `shares` は `Prefer: redeemSharingLink` でリンクを引き換え�
 本人が未受諾のリンクが読めないのは**正しい挙動**で、直す対象ではない。
 UI は「失敗しました」ではなく「まだ開けません」と伝える。
 
-### 8.7 別テナントへのソリューション移送
+### 8.7 別テナントへのソリューション移送（2026-12-18 改訂）
 
-| 項目                              | ソリューション移送 | 備考                                             |
-| --------------------------------- | ------------------ | ------------------------------------------------ |
-| セキュリティロール定義            | ✅                 | 権限マトリクスごと移送される                     |
-| テーブル・列・リレーション        | ✅                 | 標準                                             |
-| Code Apps / フロー / エージェント | ✅                 | 標準                                             |
-| 接続参照（Connection Reference）  | ✅ 定義のみ        | 接続実体は移送先で再作成                         |
-| 環境変数（Environment Variables） | ✅                 | 値は移送先で上書き（環境固有値はここに切り出す） |
-| ロールとユーザーの紐付け          | ❌                 | テナント固有のユーザー ID。再割当が必要          |
-| Dataverse グループチーム          | ❌                 | M365 グループ Object ID がテナント固有           |
-| M365 グループ自体                 | ❌                 | Dataverse 管理外。Graph API or Teams で別途作成  |
-| Share API による行レベル付与      | ❌                 | データ層のため対象外                             |
-| **AI Builder プロンプト**         | ✅ 実測では再作成不要 | `ResourceDescription`（code interpreter 付き）はプラットフォーム発行の署名（geography / cluster が焼き込まれる）を持つため理論上は移送先での再作成が必要とされていたが、2026-08-20 に MinoDev2（作成元）→ MinoDev（別テナント）へ管理対象ソリューションでエクスポート・インポートし、**プロンプトを作り直さずに** 資料の説明生成（G13）が動作することを実機確認した。プロンプト作成自体は引き続き UI 限定（`docs/DEPLOY_SETUP.md` 8-1）。別 geography／別クラスタへの移送では未検証 |
-| 利用者ごとの SharePoint 接続      | ❌                 | `invoker` で動くため、**利用者それぞれが自分の接続を作る**必要がある |
+2026-12-18 に DevTest で `DecisionSupport` の Managed Solution エクスポート（`ExportSolution`）を実施し、テーブル・ロール・フロー・AI Builder プロンプト・C# 同期プラグイン（アセンブリ＋66ステップ）・Code App・新ハーネスエージェント（`ds_decisionflow_v2`）が一括同梱されることを確認済み。
 
-**移送手順（推奨）**:
+| 項目 | ソリューション移送 | 備考 |
+| --- | --- | --- |
+| テーブル・列・リレーション（15表） | ✅ | 標準（`ds_decisioncard` は 2026-12-18 撤去済み） |
+| セキュリティロール定義（`ds_Applicant` / `ds_Decider` / `ds_Admin`） | ✅ | 権限マトリクスごと移送される（常に承認グループ方式） |
+| **C# 同期プラグイン（`DecisionFlow.Approval`＋66ステップ）** | ✅ | ComponentType 91 / 92 として同梱。署名鍵 `.snk` は Git 外で安全に保管し、同一公開キートークンで更新する |
+| Code App / Power Automate フロー | ✅ | 接続参照の定義まで同梱。接続実体は移送先で紐付け |
+| **AI Builder プロンプト（3本）** | ✅ 実測では再作成不要 | 2026-08-20 に別テナント移送で実機確認済み。別 geography／別クラスタは要確認 |
+| **新ハーネスエージェント（`ds_decisionflow_v2`）** | ✅ 本体・MCPツール・接続参照定義を同梱 | `cliagent-1.0.0`（トピックなし）。本人接続の Dataverse MCP ツール同梱済み。移送先で接続作成・公開・Teams / M365 Copilot チャネル確認を行う。未公開でもアプリ本体は動作する |
+| 接続参照（Connection Reference） | ✅ 定義のみ | 接続実体は移送先で再作成・紐付け |
+| 環境変数（`ds_DecisionFlowAppBaseUrl`） | ✅ 定義のみ（値は自動設定されない） | 管理者（システム管理者権限あり）がアプリを開くと初回自動登録（または「導入チェック」から 1 クリック設定）。権限が不足する場合は手動で末尾スラッシュなしのアプリ URL を設定する。通知メールのリンクと新エージェントの画面リンク案内の両方で参照する |
+| フローの実行専用ユーザー（Run-only users） | ❌ | `Application_GenerateAiDecision` / `ApplicationResource_DescribeLink`（2本）に利用者ロール／チームを付与（未設定時はアプリから 403） |
+| ロール割り当て・利用者設定 | ❌ | テナント固有のユーザー ID。`Basic User`＋`ds_Applicant` / `ds_Decider` / `ds_Admin` を割り当て（Entra グループ＋Dataverse グループチームで一括管理するとアプリ上の承認グループ追加時に再付与不要） |
+| 承認グループ・カテゴリ・判断選択肢（データ） | ❌ | データ層。管理者が初回ログインすると判断選択肢3件が自動作成され、承認グループを作成するとプラグインが標準5カテゴリを自動生成する |
+| グループ別アクセスチーム（行レベル共有） | ❌ | 承認グループ作成時にプラグインが自動作成・同期するため手動作成不要 |
+| 利用者ごとの SharePoint 接続 | ❌ | `invoker` で動くため、利用者それぞれが初回利用時に接続同意する |
 
-1. 開発テナントから **Managed Solution** でエクスポート
-2. 本番テナントにインポート
-3. M365 グループ `DecisionFlow-Deciders` を新テナントで作成（Teams UI 推奨）
-4. Power Platform 管理センターで Dataverse グループチームを手動作成し、`DecisionFlow-Deciders` に紐付ける
-5. 作成した Dataverse グループチームに `ds_Decider` ロールを手動付与する
-6. Power Automate 接続を再作成（Dataverse / Outlook / Teams）
-7. Code Apps の `power.config.json` を `npx power-apps init` で再生成
-8. Copilot Studio の公開先（Teams チャネル等）を再設定
+**移送手順（2026-12-18 実測ベース）**:
+
+1. 開発環境から `DecisionSupport` を **Managed Solution** でエクスポートする（アセンブリ ComponentType=91、66ステップ ComponentType=92、フロー7本、新エージェント `ds_decisionflow_v2` が含まれていることを確認）。
+2. 移送先環境へソリューションをインポートし、接続参照（Dataverse / Outlook / Teams / SharePoint）の接続を紐付ける。
+3. Power Platform 管理センターで、管理者に `ds_Admin`（＋`Basic User`）、利用者に `ds_Applicant` / `ds_Decider`（＋`Basic User`）を割り当てる（推奨: Entra セキュリティグループを Dataverse グループチームに紐付けておくと、後から承認グループやメンバーを増やしてもロールの再割り当ては不要）。
+4. Power Automate でフロー（7本）がすべて有効になっていることを確認し、アプリから呼ぶ 2 本（`Application_GenerateAiDecision` / `ApplicationResource_DescribeLink`）の実行専用ユーザーに利用者グループ（または全体チーム）を付与する。
+5. 管理者が DecisionFlow アプリを開き、**「マスタ管理」→「導入チェック」タブ**を確認する：
+   - 管理者ロール・判断選択肢（自動生成）が `OK` であることを確認。
+   - 環境変数 `ds_DecisionFlowAppBaseUrl` が `OK` であることを確認（システム管理者権限がある場合は初回表示時に現在環境の URL が自動登録され、未設定・不一致時も「自動設定／更新」ボタンから 1 クリックで登録できる）。
+   - 「承認グループ」から最初の承認グループを作成（作成時にプラグインがアクセスチームと標準5カテゴリを自動生成する）。
+   - 「AI接続を確認」ボタンを押し、疎通が `OK`（403 でないこと）を確認。
+6. （任意）移送先で本人接続と読み取りツール3件の許可を確認してから、DecisionFlow アシスタントを公開し、Teams / Microsoft 365 Copilot チャネルを有効化する。[導入手順 10](DEPLOY_SETUP.md#10-decisionflow-アシスタントを読み取り専用で公開する任意)
+7. 試験ユーザー本人のサインインで、自グループの申請・カテゴリ編集と、他グループの申請・カテゴリが見えない／書けないことを最終確認する。

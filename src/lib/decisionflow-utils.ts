@@ -755,16 +755,6 @@ export function getDecisionReflectionWaitState(
   };
 }
 
-export function isIgnorableParticipantRevokeFailure(
-  message: string | null | undefined,
-): boolean {
-  const normalized = message?.toLowerCase() ?? "";
-  return (
-    normalized.includes("has insufficient privileges") &&
-    normalized.includes("principalid:")
-  );
-}
-
 /**
  * SharePoint / OneDrive の URL を、コネクタが要求する「サイト URL」と
  * 「サイト内のファイルパス」へ分解した結果。

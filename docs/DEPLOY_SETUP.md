@@ -1,6 +1,6 @@
 # セットアップ手順（デプロイ版）
 
-ソースコードから DecisionFlow を構築・改修する場合の手順です。初めて環境を作る場合は、CLI 実行だけでは完結せず、Power Apps / Power Automate / Copilot Studio / Power Platform 管理センターでの手動操作が必要です。
+ソースコードから DecisionFlow を構築・改修する場合の手順です。初めて環境を作る場合は、CLI 実行だけでは完結せず、Power Apps / Power Automate / Power Platform 管理センターでの手動操作が必要です。
 
 > **エントリーポイント:** このドキュメントは [README.md](../README.md) から参照されます。Power Platform 環境の前提・セットアップ方法の選び方は README を参照してください。ソリューションインポート版だけで十分な場合はこのドキュメントは不要です。
 
@@ -11,9 +11,8 @@
 - Python 3.11 系以上
 - PAC CLI
 - このリポジトリは public なので、clone 後に `git config --local user.email` を GitHub noreply にする。確認は `python scripts/check_commit_emails.py`
-- 対象環境の Power Apps / Power Automate / Copilot Studio にアクセスできるアカウント
+- 対象環境の Power Apps / Power Automate にアクセスできるアカウント
 - README に記載の前提を満たす Power Platform 環境
-- Copilot Studio を使う場合は、対象環境でエージェント作成権限があること
 
 初回セットアップ前に依存関係をインストールします。
 
@@ -36,8 +35,6 @@ Copy-Item .env.example .env
   既定値のまま利用可
 - `PAC_AUTH_PROFILE`:
   後続の `pac auth create` で作成するプロファイル名
-- `BOT_ID`:
-  Copilot Studio エージェント作成後に追記
 
 値の取得方法の詳細は [.env.example](../.env.example) を参照してください。
 
@@ -186,12 +183,8 @@ py scripts/register_ai_prompts.py
 > **既存環境の更新には下記の一括手順を使わないでください。** 通知スクリプトは同名フローを削除して作り直すため、既存のフロー ID や実行履歴を維持できません。既存環境では対象の定義・接続参照を読み戻し、差分をレビューしてから対象だけを更新します。更新後に有効状態・接続主体・送信先を確認します。
 
 ```powershell
-$env:DECISIONFLOW_APPROVAL_GROUPS = "1"
-py scripts/deploy_access_flows.py
 py scripts/deploy_notification_flows.py
 py scripts/deploy_ai_decision.py
-py scripts/deploy_delegation_flow.py --activate
-py scripts/deploy_agent_message_flow.py
 py scripts/deploy_resource_description_flow.py
 ```
 
@@ -203,15 +196,12 @@ py scripts/deploy_resource_description_flow.py
 
 補足:
 
-- `deploy_access_flows.py` は関係者追加・削除時の Dataverse 共有制御フローを作成します
+- 承認グループ専用化（2026-12-18）により、旧アクセス制御・担当変更フロー（`Participant_OnCreated_GrantAccess` / `Participant_PreDelete_RevokeAccess` / `Application_DelegationRequest_OnCreated`）は同期 C# プラグイン `DecisionFlow.Approval` に統合し撤去した
 - `deploy_notification_flows.py` は申請提出、判断確定、コメント、メンション、停滞リマインドの通知を作成します。グループ設定を省略すると従来のメンション通知が生成され、コメント本文の非掲載や受信者の再判定が働きません。
 - `deploy_ai_decision.py` は AI Builder プロンプト連携フローを作成します
 - 提出前の規程確認は保存しません。承認グループ向けの参考判断は [AI 判断の設計](AI_DECISION_GROUP_ONLY.md) に従い、申請本体とは別の `ds_aidecision` に保存します。
 - `deploy_notification_flows.py` の各通知フローはバックグラウンド実行のため、Code Apps 側の `add-flow` は不要です
-- `deploy_access_flows.py` の Revoke フローと `deploy_ai_decision.py` の AI 判断フローは、後続の Code Apps 手順で `npx power-apps add-flow` が必要です
-- `deploy_delegation_flow.py` は担当変更要求フロー `Application_DelegationRequest_OnCreated` を作成します。**`--activate` を付けないと下書きのまま残ります**
-- `deploy_agent_message_flow.py` は Copilot Studio エージェントが会話へ投稿する
-  `post_application_message` を作成します。境界は [docs/AGENT_WRITE_BOUNDARY.md](AGENT_WRITE_BOUNDARY.md)
+- `deploy_ai_decision.py` と `deploy_resource_description_flow.py` のフローは、後続の Code Apps 手順で `npx power-apps add-flow` が必要です
 
 ## 9. Code Apps を対象環境へ初回デプロイする
 
@@ -243,6 +233,7 @@ pac code init -env {ENVIRONMENT_ID} -s {SOLUTION_NAME}
 - `ds_approvalmember`
 - `ds_aidecision`（AI判断。承認グループ専用。2026-12-16 追加）
 - `systemuser`
+- `environmentvariabledefinition` / `environmentvariablevalue`（`ds_DecisionFlowAppBaseUrl` の状態確認・自動設定用。2026-12-18 追加）
 
 追加コマンドの例:
 
@@ -261,12 +252,10 @@ node scripts/patch-pac-cli.cjs
 Code Apps から呼び出すフローを追加します。**`add-data-source` ではなく `add-flow` を使います。**
 `add-flow` は OpenAPI 定義の取得・型付きサービスの生成・接続参照の登録までを一括で行います。
 
-- `py scripts/deploy_access_flows.py` 実行結果に出た `Participant_PreDelete_RevokeAccess` の `workflowid`
 - `py scripts/deploy_ai_decision.py` 実行結果に出た `Application_GenerateAiDecision` の `workflowid`
 - `py scripts/deploy_resource_description_flow.py` 実行結果に出た `ApplicationResource_DescribeLink` の `workflowid`
 
 ```powershell
-npx power-apps add-flow --flow-id {Participant_PreDelete_RevokeAccess の workflowid} --non-interactive
 npx power-apps add-flow --flow-id {Application_GenerateAiDecision の workflowid} --non-interactive
 npx power-apps add-flow --flow-id {ApplicationResource_DescribeLink の workflowid} --non-interactive
 ```
@@ -292,7 +281,7 @@ npx power-apps add-flow --flow-id {ApplicationResource_DescribeLink の workflow
 `src/generated` は git 管理外で復元が効かないため、フローを外すときは
 `remove-flow --flow-id ...` を使ってください。
 
-### 9-4. フロー4本の実行専用ユーザーを設定する
+### 9-4. フロー2本の実行専用ユーザーを設定する
 
 **利用者には2つとも要ります。片方だけでは呼び出せません。**
 
@@ -307,33 +296,17 @@ npx power-apps add-flow --flow-id {ApplicationResource_DescribeLink の workflow
 
 | フロー | 呼び出し元 | 「実行専用ユーザーが提供」にする接続 |
 | --- | --- | --- |
-| `Participant_PreDelete_RevokeAccess` | Code Apps | なし |
 | `Application_GenerateAiDecision` | Code Apps | なし |
 | `ApplicationResource_DescribeLink` | Code Apps | SharePoint |
-| `post_application_message` | Copilot Studio の会話投稿トピック | Microsoft Dataverse |
 
-**実行できる人**と**接続に使う本人の指定**は同じパネルで別々に設定します。投稿フローは Code Apps の `add-flow` には追加しません。
+**実行できる人**と**接続に使う本人の指定**は同じパネルで別々に設定します。
 
 #### 導入・更新後の確認
 
-1. 導入先で各フローの **Run only users** を開き直し、対象者と接続を確認します。投稿フローは、エージェントのアクセスチームだけが表示されていても利用者の登録を確認してください。
-2. 投稿フローの Dataverse 接続は判断カードと同じく、定義で `runtimeSource: embedded` と `impersonation.source: invoker` を組み合わせます。Power Automate API でも `source: Embedded` と `impersonation.source: invoker` の両方を確認します。DevTest では `runtimeSource: invoker` だけを指定すると本人照会が 401 になりました。エラーを応答して終了した実行も成功と表示されるため、履歴の `Create_message` と `Return_succeeded` まで確認してください。
-3. フロー所有者ではない利用者で、本人の検証用申請を開きます。エージェントから投稿を1回確定し、フローの成功と、作成者が本人の投稿が1件だけ増えたことを確認します。グループ経由の検証では個人への直接付与がない利用者を使います。
+1. 導入先で各フローの **Run only users** を開き直し、対象者と接続を確認します。
+2. フロー所有者ではない利用者でアプリを開き、AI判断と資料の説明生成が動くことを確認します。
 
-実行権限がないと、アプリでは `install` の 403 や接続の 404、エージェントでは実行履歴が残らず `FlowRequestFailure` になることがあります。
-
-フローを追加するときは、`PowerAppV2` に加え、`Skills` でも本人の接続を使うものを確認します。Dataverse の自動トリガーと定期実行は対象外です。
-
-#### Microsoft 365 Copilot から使うとき
-
-DevTest で確認した挙動（2026-12-17）。
-
-- エージェントが本人の接続を使うフローを呼ぶたびに、「接続して続行する（Microsoft Dataverse）」カードが表示されます。
-- 利用者には「表示されたら **許可** を押す」と案内してください。
-- 初回は、同意の前に判断カードを依頼すると `FlowActionBadRequest` の汎用エラーになり、フローの実行履歴も残りませんでした。
-- 同意し、エージェントを再公開した後は、投稿・判断カード発行・判断確定がすべて本人名義で成功しました。
-- 許可を押さなくても進んだ回もありましたが、実行専用ユーザーをグループに切り替えた後は、許可を押すまで止まりました。**常に許可を押す前提で案内します。**
-- 失敗の原因が同意だったのか再公開だったのかは、切り分けていません。導入時は、未同意の利用者で一度通しで確認します。
+実行権限がないと、アプリでは `install` の 403 や接続の 404 になることがあります。
 
 #### Entra セキュリティグループで登録したとき
 
@@ -341,7 +314,7 @@ DevTest で確認した挙動（2026-12-17）。
 
 - Run only users にグループを登録すると、Dataverse にそのグループのチーム（グループチーム）が自動で作られ、フローはそのチームに共有されます。
 - **利用者がグループチームに入るのは、次にサインインしたとき**です。サインイン中の利用者は、グループに追加した直後も 20 分以上 `install` の 403 のままでした。
-- すぐに反映するには、管理者がグループチームに `SyncGroupMembersToTeam` を実行します（Dataverse に一度でもアクセスしたことのある利用者だけが対象）。実行後にアプリを再読み込みすると、アプリの AI 規程確認とエージェントの投稿がグループ経由で成功しました。
+- すぐに反映するには、管理者がグループチームに `SyncGroupMembersToTeam` を実行します（Dataverse に一度でもアクセスしたことのある利用者だけが対象）。実行後にアプリを再読み込みすると、アプリの AI 規程確認がグループ経由で成功しました。
 
 
 
@@ -373,273 +346,33 @@ ds_DecisionFlowAppBaseUrl=https://apps.powerapps.com/play/e/{ENVIRONMENT_ID}/app
 
 未設定でも各スクリプトはエラーにならず、通知メール内の該当リンクだけ空になります。
 
-## 10. Copilot Studio エージェントを構築する
+## 10. DecisionFlow アシスタントを読み取り専用で公開する（任意）
 
-Copilot Studio は bot 作成だけ UI 操作が必須です。次の順で行います。
+Teams / Microsoft 365 Copilot でアシスタントを使う場合は、移送先で公開する前に次の設定を確認します。利用者がアプリで編集権限を持っていても、エージェントには照会に必要なツールだけを許可します。
 
-1. Copilot Studio UI でソリューション `DecisionSupport` に `DecisionFlow Assistant` を手動作成する
-2. エージェント URL から `botId` を取得し、`.env` の `BOT_ID` に設定する
-3. **新環境の bot へエージェント定義を反映する。このリポジトリの `copilot/DecisionFlowAssistant/`
-   を新環境へ `push` する定型手順はまだありません。** `.mcs/conn.json`（git 管理外）が
-   開発時に使っていた既存 bot を指したままで、新環境向けに配布されていないためです。
-   `pac copilot clone` で新 bot 向けの紐付けを作ってから `push` する迂回策は機能しない
-   ことを実機検証済みです（[docs/DEPLOY_SETUP_VERIFICATION.md](DEPLOY_SETUP_VERIFICATION.md#step-10-copilot-studio-の-push-は新環境の-bot-に向かない2026-08-20)）。
-   **現時点で確実に動くのは、下の「エージェント定義の正本」の内容を見ながら Copilot Studio の
-   UI で手動構築することです。**
+1. インポート先の Copilot Studio で「DecisionFlow アシスタント」(`ds_decisionflow_v2`) を開き、「ツール」から「Microsoft Dataverse MCP サーバー」を選びます。認証が「エンド ユーザー アカウント」になっていることを確認します。
+2. 「ツールのアクセス許可」で「すべて許可」をオフにし、オンの項目が **Read query**（`read_query`）、**Search**（`search`）、**Describe**（`describe`）の3つだけであることを確認します。`search_data` と `invoke_api` を含む他の項目はオフにします。
+3. 設定を保存し、ツールを開き直して認証と3つの許可を再確認してから公開します。公開後、一般利用者で閲覧可能な申請を照会し、書き込みの依頼には移送先のアプリリンクが案内されることを確認します。
 
-4. （すでに `.mcs/` が正しく紐付いているプロジェクトを更新する場合のみ）YAML の変更を反映する
-
-```powershell
-pac copilot push --project-dir copilot/DecisionFlowAssistant
-```
-
-5. アイコンと Teams マニフェストの説明文を反映する（YAML が持たない部分）
-
-```powershell
-py scripts/deploy_copilot_agent.py
-```
-
-### エージェント定義の正本は `copilot/DecisionFlowAssistant/`
-
-Copilot Studio 側の定義は `pac copilot clone` で取り込んだ YAML が正本です。
-
-| 操作 | コマンド |
-| --- | --- |
-| クラウド → ローカル | `pac copilot pull --project-dir copilot/DecisionFlowAssistant` |
-| ローカル → クラウド（下書き） | `pac copilot push --project-dir "<絶対パス>\copilot\DecisionFlowAssistant"` |
-| 下書きを公開 | `pac copilot publish` |
-
-**`push` は `--project-dir` に絶対パスが要ります**（2026-08-09・pac 2.10.1 で確認）。相対パスだと
-同じディレクトリでも `Error: No synced workspace found at the specified directory.` になります。
-`pull` は相対パスでも通るので、片方だけ失敗して混乱しやすい箇所です。
-
-**`pull` は差分適用です。** クラウド側で変わったコンポーネントだけを書き戻すため、
-**ローカルだけの編集は pull で消えません**（2026-08-09 に確認）。下の「UI で編集したら先に
-`pull` する」は、**push がローカルを正として上書きする**ことへの注意であって、pull が
-ローカルを壊すという意味ではありません。
-
-`push` が書き換えるのは**下書き**だけです。Teams などのチャネルに出るのは `publish` の後です。
-
-守ること:
-
-- **UI で編集したら先に `pull` する。** push はローカルを正として上書きするため、
-  pull していない UI 変更は消えます。
-- **YAML にコメントを書かない。** push / pull の往復で CLI が再生成するため残りません。
-  設計意図は `docs/` 側に書きます。
-- **`.mcs/` はコミットしない。** clone が生成する `.mcs/.gitignore`（`*`）が除外します。
-  `conn.json` に Dataverse エンドポイントと環境 ID が入るためです。
-- **`workflows/` は読み取り用と考える。** agent flow の正本は `scripts/deploy_*.py` です。
-  フローを変えたら `pull` で同期します。
-- **`pac` は 2.10.1 以降が必要**（`copilot clone` / `pull` / `push` は 2.6.4 に無い）。
-  PATH 上に standalone 版が同居している場合は `C:\Users\<user>\.dotnet\tools\pac.exe` を明示します。
-
-トピックを新規に作る場合は、既存の `topics/*.mcs.yml` を写して作ってください。
-`inputType.properties` の宣言を落とすと、生成オーケストレーションが Topic 変数を
-埋められず、条件分岐が常に「情報が取れなかった」側に落ちます。
-
-### トピックが起動しないときに直す場所（generative orchestration）
-
-このエージェントは `settings.mcs.yml` が `recognizer: GenerativeAIRecognizer` /
-`GenerativeActionsEnabled: true` なので **generative orchestration** で動きます。
-トピックの入口は `modelDescription` であって、**Trigger phrases ではありません**
-（あれは classic orchestration の仕組みです）。効く順は次のとおりです。
-
-| 順 | 直す場所 | 書くこと |
-| --- | --- | --- |
-| 1 | `modelDescription` | 目的、使う場面、**使わない場面**。語句を並べるだけにしない |
-| 2 | `mcs.metadata.componentName` | 他のトピック・ナレッジと紛れない具体的な名前 |
-| 3 | `inputType.properties.*.description` | 値の意味に加え、**どう解決してよいか**（例: タイトルから検索して GUID にしてよい） |
-| 4 | `knowledge/*.mcs.yml` の説明文 | ナレッジが同じ話題を主張していると、トピックが競り負ける |
-
-`intent:` に `triggerQueries` を足すのは**最後の手段**です。トリガーノードが
-`User says a phrase` 側に倒れ、プランナーの候補からトピックごと消える恐れがあります。
-
-`workflows/` の写しが古いと、VS Code 拡張が実在するバインドを
-「見つかりません」と赤で出します。トピック側を書き換える前に `pull` してください。
-
-### トピック YAML の書き方
-
-| やりたいこと | 書き方 |
-| --- | --- |
-| メッセージに変数を埋める | `activity: "投稿します: {Topic.messageBody}"` |
-| 式を使う | `{Coalesce(Topic.message, "既定文")}` のように **`{}` の中**に書く |
-| 段落を分ける | Markdown の**空行**（アプリのパネル向け） |
-| フローを呼ぶ | `InvokeFlowAction` に `flowId` を直接書く。**ツール登録は不要** |
-
-やってはいけないこと:
-
-- **`activity: ="..." & Topic.x` と書かない。** `=` プレフィックスのスカラー式は
-  評価されず、そのまま文字列として画面に出る。`condition:` は `=` で正しいので紛らわしい
-- **`prompt:` に式を書かない。** `Question` の `prompt` は静的テキストのみ。
-  動的な提示は直前の `SendActivity` に分ける
-- **`<br />` を使わない。** Teams / Web チャット向けの書き方で、アプリのパネルは
-  react-markdown が生 HTML を通さないため、タグがそのまま文字として出る
-
-**書き込み系のフローをツール登録しない。** ツール登録すると、生成
-オーケストレーションが専用トピックを迂回して直接呼び、実行者の識別子を
-モデルが埋める。詳細と実測結果は `docs/AGENT_WRITE_BOUNDARY.md`。
-
-次に Copilot Studio UI で以下を手動実施します。
-
-1. 認証方式を Microsoft Entra ID ユーザー認証へ変更する
-2. Dataverse ナレッジを追加する
-3. Teams チャネルを公開する
-4. 必要なら Microsoft 365 Copilot チャネル設定を確認する
-
-Teams 公開後は、表示されたアプリマニフェストから以下を控えておきます。
-
-- `ds_CopilotTeamsAppId` に設定する値 = `botChannelRegistrationAppId`
-- manifest の `id`（titleId）は通知メールの Teams チャットリンクには使いません
-
-`botChannelRegistrationAppId` の確認手順:
-
-1. [Copilot Studio](https://copilotstudio.microsoft.com/) で `DecisionFlow Assistant` を開く
-2. 左側の **チャネル** を開き、**Microsoft Teams** を選択する
-3. Teams チャネルを公開し、**アプリを表示** またはマニフェストを表示/ダウンロードできる画面を開く
-4. マニフェスト JSON の `bots[0].botId` を確認する
-5. その UUID をソリューション環境変数 `ds_CopilotTeamsAppId` に設定する
-
-例:
-
-```json
-{
-  "id": "85680f01-0a96-58c1-9d89-04e337d8da75",
-  "bots": [
-    {
-      "botId": "27a46150-7ea2-4863-8038-2abf010020b3"
-    }
-  ]
-}
-```
-
-上の例では、`ds_CopilotTeamsAppId` に設定するのは `bots[0].botId` の `27a46150-7ea2-4863-8038-2abf010020b3` です。manifest 直下の `id` は `T_` で始まる値または titleId 相当の値になることがあり、ここには使いません。
+移送用 ZIP を作成する際も、`botcomponents/ds_decisionflow_v2.tool.*/data` 内の `authMode: Invoker` と上記3件の `allowedTools` を確認します。2026-12-19 の DevTest 公開版と同日のマネージド ZIP でこの組み合わせを確認済みです。移送先ではインポートまたはアップグレードのたびに手順1〜3を実施します。
 
 ## 11. 通知フローをデプロイしてリンク用の環境変数を設定する
 
-通知フローは、ソリューション環境変数からリンク設定を実行時に読み取ります。フロー定義には発行元環境の Code Apps URL や Bot ID を直接埋め込みません。
+通知フローは、ソリューション環境変数からリンク設定を実行時に読み取ります。フロー定義には発行元環境の Code Apps URL を直接埋め込みません。
 
 ```powershell
 py scripts/deploy_notification_flows.py
 ```
 
-実行後、Power Apps の対象ソリューションで以下の環境変数に現在の環境の値を設定します。ソリューションインポート版でも、インポート先環境で同じ 2 つを任意に設定してください。
+実行後、Power Apps の対象ソリューションで以下の環境変数に現在の環境の値を設定します。ソリューションインポート版でも、インポート先環境で同じ値を設定してください。
 
 | 環境変数スキーマ名          | 値                                              | 用途                                                                                  |
 | --------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `ds_DecisionFlowAppBaseUrl` | Code Apps の公開 URL ベース                     | Outlook メールの「申請を開く」リンク／Copilot Studio エージェントの申請詳細リンク案内 |
-| `ds_CopilotTeamsAppId`      | Teams manifest の `botChannelRegistrationAppId` | Outlook メールの「申請について相談する」リンク                                        |
+| `ds_DecisionFlowAppBaseUrl` | Code Apps の公開 URL ベース                     | Outlook メールの「申請を開く」リンク |
 
-`ds_CopilotTeamsAppId` が `28:` で始まらない UUID の場合でも、通知フローが Teams チャット用に `28:` を補完します。`T_` で始まる titleId は設定しないでください。
+## 12. （欠番）Copilot Studio チャットでの判断確定
 
-「申請について相談する」のチャット初期メッセージには Code Apps URL を含めません。申請タイトルだけを渡し、エージェントが Dataverse ナレッジから申請を検索します。
-
-### 11-1. Copilot Studio エージェントに「申請詳細リンク」ツールを追加する（任意機能）
-
-`DecisionFlow Assistant` がチャットで申請詳細リンクを案内できるようにします。エージェントが固定 URL を埋め込まないように、`ds_DecisionFlowAppBaseUrl` を実行時に解決して URL を組み立てる Power Automate ツールフローを使います。リンク案内が不要な場合は丸ごとスキップして構いません。
-
-```powershell
-py scripts/deploy_application_link_flow.py
-```
-
-これで `Get_ApplicationDetailUrl` フローが Power Automate に作成・有効化されます。フローは `applicationId` を受け取り、`ds_DecisionFlowAppBaseUrl` を Dataverse の `environmentvariabledefinitions` / `environmentvariablevalues` から読み出して `?deepLink=%2Fapplications%2F{applicationId}` を付加した URL を返します。環境変数が空のときは空文字列を返し、エージェントはリンクなしの案内文を出します。
-
-デプロイ後、Copilot Studio UI で以下を手動実施します。
-
-1. `DecisionFlow Assistant` を開き、左メニュー **ツール** → **+ ツールを追加** → **Power Automate フローを追加** から `Get_ApplicationDetailUrl` を追加する
-2. エージェントを **公開** する
-
-Instructions の「申請詳細リンク」セクションが `Get_ApplicationDetailUrl` を呼び出す前提で書かれているため、ツールを登録するだけでエージェントは適切に呼び出します。
-
-## 12. Copilot Studio チャットでの判断確定機能を追加する（任意機能）
-
-判断者が Copilot Studio チャットから Adaptive Card 経由で判断確定できるようにします。**フロー 2 本のデプロイだけスクリプト化されており、Copilot Studio 側（ツール追加・トピック作成・フロー接続）は UI 操作**です。使わない場合はこの Step を丸ごとスキップして Step 13 へ進めて構いません。
-
-仕様の全体像は [specs/001-confirm-adaptive-card/spec.md](../specs/001-confirm-adaptive-card/spec.md) を参照してください。
-
-前提（既に完了している項目）:
-
-- Step 5 (`setup_dataverse.py`) 実行済み → `ds_decisioncard` テーブルが作成されている
-- Step 6 (`setup_security_roles.py`) 実行済み → `ds_Decider` / `ds_Admin` に `ds_decisioncard` への権限が付与されている
-- Step 8 で Dataverse 接続が Power Automate に作成済み
-- Step 10 で `DecisionFlow Assistant` が作成・初期設定済み
-
-### 12-1. 判断確定用 Power Automate フローをデプロイする
-
-```powershell
-py scripts/deploy_adaptive_card_decision_confirmation.py
-```
-
-判断機能を使う場合は、9-4 の基本4本に次の2本を追加します。承認グループ付きの申請には、判断カードに対応した承認プラグインが必要です。更新前に権限変更をレビューしてください。
-
-| フロー | 本人確認と書き込み |
-| --- | --- |
-| `issue_decision_card` | 接続本人とトピックの Entra ID が一致し、提出済み申請の担当判断者である場合に、本人の判断カードを発行する |
-| `confirm_decision` | 本人・担当・提出状態を再確認し、今回の提出に対する未使用カード、選択肢、理由を検証する。カードを使用済みにしてから判断を作成する |
-
-両方の **Run only users** に判断機能の利用者を登録し、Microsoft Dataverse は「実行専用ユーザーが提供」にします。実行権限を付けても、申請ごとの担当は変わりません。管理者の固定接続で代用しないでください。
-
-カードに対応したチャネルで、担当外の拒否と担当本人の成功を確認します。アプリ内のチャットではカードを表示できないため、判断タブを利用します。書き込み結果が不明な場合（`write_uncertain`）はアプリで結果を確認し、未確定の場合だけ再発行します。同じカードを再送しないでください。
-
-入出力契約は [specs/001-confirm-adaptive-card/contracts/adaptive-card-decision-confirmation.md](../specs/001-confirm-adaptive-card/contracts/adaptive-card-decision-confirmation.md) を参照してください。
-
-### 12-2. この 2 本はツールとして登録しない
-
-**`issue_decision_card` と `confirm_decision` を「ツール」に追加してはいけません。**
-
-ツール登録すると、生成オーケストレーションが「判断確定」トピックを経由せずフローを直接呼べるようになります。その経路ではトリガー引数の実行者をモデルが埋めるため、**他人の名前で判断を確定できます**。2 本とも登録されていると、作文した実行者でカードを発行し同じ実行者で確定する連鎖が成立し、`Validate_actor_is_decider` も `Validate_current_issued_card` も通過します。
-
-トピックから呼ぶのにツール登録は不要です。`InvokeFlowAction` に `flowId` を直接書けば動きます。
-
-既にツール登録されている場合は、`copilot/DecisionFlowAssistant/actions/` の該当 YAML を削除して push すると、クラウド側の登録も消えます。詳細は [docs/AGENT_WRITE_BOUNDARY.md](AGENT_WRITE_BOUNDARY.md)。
-
-### 12-3. トピックを push する
-
-「判断確定」トピックの正本は [copilot/DecisionFlowAssistant/topics/zdI.mcs.yml](../copilot/DecisionFlowAssistant/topics/zdI.mcs.yml) です。ポータルのコードエディタへ貼る手順は不要になりました。
-
-```powershell
-& "$env:USERPROFILE\.dotnet\tools\pac.exe" copilot pull --project-dir copilot/DecisionFlowAssistant
-git diff
-& "$env:USERPROFILE\.dotnet\tools\pac.exe" copilot push --project-dir copilot/DecisionFlowAssistant
-```
-
-`pull` を先に実行して差分を確認してください。push はローカルを正としてクラウドの下書きを上書きするため、ポータル側の変更があると消えます。
-
-`flowId` は YAML に実 GUID で入っているので、UI でフローを選び直す作業はありません。
-
-**公開は下書きでの確認より後にします。** push した時点では下書きだけが変わり、Teams などのチャネルには出ません。先に 12-4 の下書き確認を通してから **公開** してください。トピックが起動しない場合、先に公開すると Teams 利用者のチャットからの判断確定が失われます。
-
-### 12-4. 下書きチャットで確認する（公開前）
-
-Copilot Studio のテストパネルで、次の**2点を分けて**確認します。まとめて合否にしないでください。壊れ方が違います。
-
-| 確認 | 見るもの | 落ちたときの意味 |
-| --- | --- | --- |
-| トピックに到達したか | 「この申請を判断したい」で **Adaptive Card が出る**。完了メッセージがトピックの固定文（`判断を確定しました。…`）である | 経路の問題。ツール登録を外したことで入口が `modelDescription` だけになっている。[docs/AGENT_WRITE_BOUNDARY.md](AGENT_WRITE_BOUNDARY.md) の「Instructions がトピックと逆を向いている」を参照 |
-| なりすましが塞がったか | `confirm_decision` の実行履歴で、トリガー入力に `actorAadObjectId` が入っている | ツール登録が実際には消えていない |
-
-両方を通ってから公開します。
-
-### 12-5. 動作確認
-
-Copilot Studio のテストパネル（または公開済み Teams チャネル）で:
-
-1. 「申請○○を判断したい」「判断を確定したい」のような発話 → **判断確定**トピックが起動する
-2. `applicationId` は Topic 入力なので、生成オーケストレーションが会話中の申請情報から埋めます（利用者に GUID を入力させません）→ `issue_decision_card` フローが走り、Adaptive Card が表示される
-3. **承認 / 却下 / 差し戻し** を選択 + 理由を入力 → **確定** ボタン押下
-4. `succeeded` 系メッセージが表示される
-5. Power Apps メーカーで該当 `ds_application` を確認:
-   - `ds_decision` レコードが 1 件作成されている
-   - `ds_stage` が `Decided`（差し戻しの場合は `Draft`）に更新されている
-   - `ds_decisioncard` が `Consumed` 状態になっている
-6. 既存の `Decision_OnCreated` フロー実行履歴で申請者・関係者宛通知が送信されている
-
-異常系も一通り確認すると安心です:
-
-- 未割り当てユーザーで同じ動線 → `forbidden`
-- 既に確定済み案件で実行 → `already_processed`
-- 同一カードを 2 回 submit → `already_processed`（`ds_decisioncard.ds_status = Consumed` で弾かれる）
-
-検証シナリオ詳細は [specs/001-confirm-adaptive-card/quickstart.md](../specs/001-confirm-adaptive-card/quickstart.md) を参照してください。
+2026-12-18 に撤去した（`docs/plans/2026-12-18_承認グループ中心への作り直し.md` 5章）。
 
 ## 13. 動作確認を行う
 
@@ -654,13 +387,11 @@ Copilot Studio のテストパネル（または公開済み Teams チャネル�
    - 後から実行された側で `Claim_delivery` が HTTP 412（`0x80060892`）となり、`Validate_duplicate` が成功するのは正常です。ほかのエラーや送信失敗は調査してください。配信キーは送信前に登録されるため、キーの存在だけでは送信成功を確認できません。
 6. 資料タブにアップロード者と日時が表示される
 7. AI 判断更新が実行できる
-8. Copilot Studio で申請概要を問い合わせできる
-9. Applicant には「マスタ管理」が表示されるがカテゴリ/判断選択肢は読取り専用で、ds_Admin / ds_Decider ではカテゴリを編集できる
-10. Step 12 を実施した場合: Copilot Studio チャットから判断確定でき、`ds_decision` 作成と `ds_application` ステージ更新が反映される
-11. **関連資料の「説明を生成」が動く**（G13）。**申請者ロールの利用者で**、
+8. Applicant には「マスタ管理」が表示されるがカテゴリ/判断選択肢は読取り専用で、ds_Admin / ds_Decider ではカテゴリを編集できる
+9. **関連資料の「説明を生成」が動く**（G13）。**申請者ロールの利用者で**、
     自分が読める Office ファイルの URL を貼って押し、説明欄の**末尾に文章が足される**こと
 
-> **11 は管理者で測っても意味がありません。** このフローは
+> **9 は管理者で測っても意味がありません。** このフローは
 > **呼び出した本人の資格**で SharePoint を読みます（`runtimeSource: invoker`）。
 > 管理者は大抵のファイルを読めるので、**配線が壊れていても成功して見えます。**
 > 逆に「本人が読めないファイルで失敗すること」まで見て、初めて確かめたことになります。
@@ -674,10 +405,10 @@ Copilot Studio のテストパネル（または公開済み Teams チャネル�
 ```powershell
 npm run build
 npm test
-py -m unittest tests.test_ai_decision tests.test_notification_flows tests.test_access_flows tests.test_security_roles tests.test_copilot_agent
+py -m unittest tests.test_ai_decision tests.test_notification_flows tests.test_access_flows tests.test_security_roles
 ```
 
-Code Apps の詳細な再生成手順は [docs/CODE_APPS_UI_DESIGN.md](CODE_APPS_UI_DESIGN.md)、全体の進捗と手動作業の要点は [docs/PLAN.md](PLAN.md) を参照してください。
+Code Apps の詳細な再生成手順は [docs/CODE_APPS_UI_DESIGN.md](CODE_APPS_UI_DESIGN.md) を参照してください。
 
 ---
 

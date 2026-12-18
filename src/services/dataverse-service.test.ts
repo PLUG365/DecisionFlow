@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const createDecisionRecord = vi.fn();
 const createApplicationRecord = vi.fn();
@@ -23,12 +23,15 @@ const getSystemUsers = vi.fn();
 const runAiDecision = vi.fn();
 const createAiDecisionRecord = vi.fn();
 const listAiDecisionRecords = vi.fn();
-const createDelegationRequest = vi.fn();
-const getDelegationRequest = vi.fn();
 const getDelegationHistories = vi.fn();
+const getEnvVarDefinitions = vi.fn();
+const getEnvVarValues = vi.fn();
+const createEnvVarValue = vi.fn();
+const updateEnvVarValue = vi.fn();
+const getAppContext = vi.fn();
 
 vi.mock("@microsoft/power-apps/app", () => ({
-  getContext: vi.fn(),
+  getContext: getAppContext,
 }));
 
 vi.mock("@microsoft/power-apps/data", () => ({}));
@@ -60,13 +63,6 @@ vi.mock("@/generated/services/Ds_applicationsService", () => ({
 vi.mock("@/generated/services/Ds_delegationhistoriesService", () => ({
   Ds_delegationhistoriesService: {
     getAll: getDelegationHistories,
-  },
-}));
-
-vi.mock("@/generated/services/Ds_delegationrequestsService", () => ({
-  Ds_delegationrequestsService: {
-    create: createDelegationRequest,
-    get: getDelegationRequest,
   },
 }));
 
@@ -120,12 +116,19 @@ vi.mock("@/generated/services/SystemusersService", () => ({
   },
 }));
 
-vi.mock(
-  "@/generated/services/Participant_PreDelete_RevokeAccessService",
-  () => ({
-    Participant_PreDelete_RevokeAccessService: {},
-  }),
-);
+vi.mock("@/generated/services/EnvironmentvariabledefinitionsService", () => ({
+  EnvironmentvariabledefinitionsService: {
+    getAll: getEnvVarDefinitions,
+  },
+}));
+
+vi.mock("@/generated/services/EnvironmentvariablevaluesService", () => ({
+  EnvironmentvariablevaluesService: {
+    getAll: getEnvVarValues,
+    create: createEnvVarValue,
+    update: updateEnvVarValue,
+  },
+}));
 
 vi.mock("@/services/application-generate-ai-decision-service", () => ({
   Application_GenerateAiDecisionService: {
@@ -207,79 +210,29 @@ describe("DataverseService category regulation payloads", () => {
 
 describe("DataverseService.requestApplicationDelegation", () => {
   beforeEach(() => {
-    vi.useFakeTimers();
-    createDelegationRequest.mockReset();
-    getDelegationRequest.mockReset();
-    updateApplicationRecord.mockClear();
-    // 承認グループより前の申請（グループなし）は、従来どおり担当変更要求を作る。
-    getApplicationRecord.mockResolvedValue({
+    updateApplicationRecord.mockReset().mockResolvedValue({
       success: true,
-      data: { ds_applicationid: "application-1" },
-    });
-    createDelegationRequest.mockResolvedValue({
-      success: true,
-      data: { ds_delegationrequestid: "request-1" },
+      data: { ds_applicationid: "application-1", _ds_deciderid_value: "user-2" },
     });
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("creates a pending request with only application and requested decider inputs", async () => {
-    getDelegationRequest.mockResolvedValue({
-      success: true,
-      data: {
-        ds_delegationrequestid: "request-1",
-        ds_status: 100000001,
-        ds_resultmessage: "変更済み",
-      },
-    });
+  it("updates the application decider directly", async () => {
     const { DataverseService } = await import("./dataverse-service");
 
-    const promise = DataverseService.requestApplicationDelegation({
-      applicationId: "application-1",
-      applicationName: "申請",
-      requestedDeciderId: "user-2",
-    });
-    await vi.advanceTimersByTimeAsync(1000);
-    await expect(promise).resolves.toEqual({
+    await expect(
+      DataverseService.requestApplicationDelegation({
+        applicationId: "application-1",
+        applicationName: "申請",
+        requestedDeciderId: "user-2",
+      }),
+    ).resolves.toEqual({
       status: "processed",
-      message: "変更済み",
+      message: "判断者を変更しました。",
     });
 
-    expect(createDelegationRequest).toHaveBeenCalledWith({
-      ds_name: "申請 - 担当変更",
-      ds_status: 100000000,
-      statecode: 0,
-      "ds_applicationid@odata.bind": "/ds_applications(application-1)",
-      "ds_requesteddeciderid@odata.bind": "/systemusers(user-2)",
+    expect(updateApplicationRecord).toHaveBeenCalledWith("application-1", {
+      "ds_deciderid@odata.bind": "/systemusers(user-2)",
     });
-  });
-
-  it("returns the server-side rejection message without changing the application directly", async () => {
-    getDelegationRequest.mockResolvedValue({
-      success: true,
-      data: {
-        ds_delegationrequestid: "request-1",
-        ds_status: 100000002,
-        ds_resultmessage: "権限がありません。",
-      },
-    });
-    const { DataverseService } = await import("./dataverse-service");
-
-    const promise = DataverseService.requestApplicationDelegation({
-      applicationId: "application-1",
-      applicationName: "申請",
-      requestedDeciderId: "user-2",
-    });
-    await vi.advanceTimersByTimeAsync(1000);
-
-    await expect(promise).resolves.toEqual({
-      status: "rejected",
-      message: "権限がありません。",
-    });
-    expect(updateApplicationRecord).not.toHaveBeenCalled();
   });
 });
 
@@ -418,10 +371,11 @@ describe("DataverseService.generateAiDecision (group only)", () => {
     expect(pastQuery.filter).toContain(`_ds_categoryid_value eq ${category}`);
     expect(pastQuery.filter).toContain("ds_stage eq 100000004");
     expect(pastQuery.filter).toContain(`ds_applicationid ne ${appId}`);
-    expect(pastQuery.top).toBe(30);
+    expect(pastQuery.top).toBe(10);
     const sent = JSON.parse(runAiDecision.mock.calls[0][0].text);
     expect(sent.applicationId).toBe(appId);
-    expect(sent.similarCases).toContain("過去本文");
+    expect(sent.similarCases).toContain("同じ");
+    expect(sent.similarCases).not.toContain("過去本文");
     expect(sent.similarCases).toContain("理由");
     expect(sent.similarCases).not.toContain("見せない");
     expect(sent.similarCases).not.toContain("別カテゴリ本文");
@@ -472,7 +426,11 @@ describe("DataverseService.generateAiDecision (group only)", () => {
 
     const view = await DataverseService.checkRegulation({ title: "題", body: "本文", regulation: "規程" });
 
-    expect(view).toEqual({ verdict: "規程に沿っている", comment: "コメント", findings: [{ category: "期限", detail: "期限を書くとよい" }] });
+    expect(view).toEqual({
+      verdict: "規程に沿っている",
+      comment: "コメント",
+      findings: [{ status: "missing", category: "期限", detail: "期限を書くとよい" }],
+    });
     const sent = JSON.parse(runAiDecision.mock.calls[0][0].text);
     expect(sent.similarCases).not.toContain("過去");
     for (const read of [getApplicationRecord, getMessages, getResources, getApplications, getDecisions]) {
@@ -602,22 +560,15 @@ describe("DataverseService.getData", () => {
     await expect(DataverseService.canCreateApplication("user")).rejects.toThrow("offline");
   });
 
-  it("creates startup categories when empty and missing fixed decision options before returning data", async () => {
-    getCategories
-      .mockResolvedValueOnce({
-        success: true,
-        data: [],
-      })
-      .mockResolvedValueOnce({
-        success: true,
-        data: [
-          { ds_categoryid: "category-1", ds_name: "顧客案件" },
-          { ds_categoryid: "category-2", ds_name: "部内案件" },
-          { ds_categoryid: "category-3", ds_name: "課内案件" },
-          { ds_categoryid: "category-4", ds_name: "他部署案件" },
-          { ds_categoryid: "category-5", ds_name: "事務処理" },
-        ],
-      });
+  // 2026-12-18: カテゴリは承認グループごと。グループを作るとプラグインが5件を入れるので、
+  // アプリはグループのないカテゴリを作らず、既存カテゴリの規程も書き換えない。
+  it("creates only missing decision options and never creates or backfills categories", async () => {
+    getCategories.mockResolvedValue({
+      success: true,
+      data: [
+        { ds_categoryid: "category-1", ds_name: "顧客案件", ds_regulationtext: "" },
+      ],
+    });
     getDecisionOptions
       .mockResolvedValueOnce({
         success: true,
@@ -637,24 +588,13 @@ describe("DataverseService.getData", () => {
 
     const data = await DataverseService.getData();
 
-    expect(createCategory).toHaveBeenCalledTimes(5);
-    expect(createCategory).toHaveBeenCalledWith(
-      expect.objectContaining({
-        ds_name: "顧客案件",
-        ds_regulationtext: expect.stringContaining("顧客影響"),
-      }),
-    );
+    expect(createCategory).not.toHaveBeenCalled();
+    expect(updateCategory).not.toHaveBeenCalled();
     expect(createDecisionOption).toHaveBeenCalledTimes(2);
     expect(createDecisionOption).toHaveBeenCalledWith(
       expect.objectContaining({ ds_name: "却下" }),
     );
-    expect(data.categories.map((category) => category.ds_name)).toEqual([
-      "顧客案件",
-      "部内案件",
-      "課内案件",
-      "他部署案件",
-      "事務処理",
-    ]);
+    expect(data.categories.map((category) => category.ds_name)).toEqual(["顧客案件"]);
     expect(data.decisionOptions.map((option) => option.ds_name)).toEqual([
       "承認",
       "却下",
@@ -662,48 +602,8 @@ describe("DataverseService.getData", () => {
     ]);
   });
 
-  it("backfills regulation text for existing default categories without overwriting custom text", async () => {
-    getCategories
-      .mockResolvedValueOnce({
-        success: true,
-        data: [
-          {
-            ds_categoryid: "category-1",
-            ds_name: "顧客案件",
-            ds_regulationtext: "",
-          },
-          {
-            ds_categoryid: "category-2",
-            ds_name: "部内案件",
-            ds_regulationtext: "既存の運用ルール",
-          },
-          {
-            ds_categoryid: "category-x",
-            ds_name: "独自カテゴリ",
-            ds_regulationtext: "",
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        success: true,
-        data: [
-          {
-            ds_categoryid: "category-1",
-            ds_name: "顧客案件",
-            ds_regulationtext: "顧客影響を確認する。",
-          },
-          {
-            ds_categoryid: "category-2",
-            ds_name: "部内案件",
-            ds_regulationtext: "既存の運用ルール",
-          },
-          {
-            ds_categoryid: "category-x",
-            ds_name: "独自カテゴリ",
-            ds_regulationtext: "",
-          },
-        ],
-      });
+  it("does not create categories even when there are none", async () => {
+    getCategories.mockResolvedValue({ success: true, data: [] });
     getDecisionOptions.mockResolvedValue({
       success: true,
       data: [
@@ -714,18 +614,15 @@ describe("DataverseService.getData", () => {
     });
 
     const { DataverseService } = await import("./dataverse-service");
-    vi.spyOn(DataverseService, "isCurrentUserAdmin").mockResolvedValue(true);
+    const isAdmin = vi
+      .spyOn(DataverseService, "isCurrentUserAdmin")
+      .mockResolvedValue(true);
 
-    await DataverseService.getData();
+    const data = await DataverseService.getData();
 
+    expect(isAdmin).not.toHaveBeenCalled();
     expect(createCategory).not.toHaveBeenCalled();
-    expect(updateCategory).toHaveBeenCalledTimes(1);
-    expect(updateCategory).toHaveBeenCalledWith(
-      "category-1",
-      expect.objectContaining({
-        ds_regulationtext: expect.stringContaining("顧客影響"),
-      }),
-    );
+    expect(data.categories).toEqual([]);
   });
 
   it("leaves missing initial data alone when the user is not an administrator", async () => {
@@ -859,6 +756,146 @@ describe("DataverseService.getData", () => {
       expect((await DataverseService.getData()).delegationHistories).toEqual({
         status: "failed",
       });
+    });
+  });
+
+  describe("ds_DecisionFlowAppBaseUrl management", () => {
+    beforeEach(() => {
+      getAppContext.mockReset();
+      getEnvVarDefinitions.mockReset();
+      getEnvVarValues.mockReset();
+      createEnvVarValue.mockReset();
+      updateEnvVarValue.mockReset();
+      getCategories.mockResolvedValue({
+        success: true,
+        data: [{ ds_categoryid: "category-1", ds_name: "独自カテゴリ" }],
+      });
+      getDecisionOptions.mockResolvedValue({
+        success: true,
+        data: [
+          { ds_decisionoptionid: "option-1", ds_name: "承認" },
+          { ds_decisionoptionid: "option-2", ds_name: "却下" },
+          { ds_decisionoptionid: "option-3", ds_name: "差し戻し" },
+        ],
+      });
+    });
+
+    it("auto-registers ds_DecisionFlowAppBaseUrl on initial admin load when missing", async () => {
+      getAppContext.mockResolvedValue({
+        app: {
+          environmentId: "env-guid-1",
+          appId: "app-guid-1",
+        },
+      });
+      getEnvVarDefinitions.mockResolvedValue({
+        success: true,
+        data: [
+          {
+            environmentvariabledefinitionid: "def-1",
+            schemaname: "ds_DecisionFlowAppBaseUrl",
+            defaultvalue: "",
+          },
+        ],
+      });
+      getEnvVarValues.mockResolvedValue({ success: true, data: [] });
+      createEnvVarValue.mockResolvedValue({
+        success: true,
+        data: { environmentvariablevalueid: "val-1" },
+      });
+
+      const { DataverseService } = await import("./dataverse-service");
+      vi.spyOn(DataverseService, "isCurrentUserAdmin").mockResolvedValue(true);
+
+      await DataverseService.getData();
+
+      expect(createEnvVarValue).toHaveBeenCalledWith({
+        "EnvironmentVariableDefinitionId@odata.bind":
+          "/environmentvariabledefinitions(def-1)",
+        schemaname: "ds_DecisionFlowAppBaseUrl",
+        value: "https://apps.powerapps.com/play/e/env-guid-1/app/app-guid-1",
+      });
+    });
+
+    it("does not fail getData when auto-registration returns 403", async () => {
+      getAppContext.mockResolvedValue({
+        app: {
+          environmentId: "env-guid-1",
+          appId: "app-guid-1",
+        },
+      });
+      getEnvVarDefinitions.mockResolvedValue({
+        success: true,
+        data: [
+          {
+            environmentvariabledefinitionid: "def-1",
+            schemaname: "ds_DecisionFlowAppBaseUrl",
+            defaultvalue: "",
+          },
+        ],
+      });
+      getEnvVarValues.mockResolvedValue({ success: true, data: [] });
+      createEnvVarValue.mockResolvedValue({
+        success: false,
+        error: { status: 403, message: "prvCreateEnvironmentVariableValue denied" },
+      });
+
+      const { DataverseService } = await import("./dataverse-service");
+      vi.spyOn(DataverseService, "isCurrentUserAdmin").mockResolvedValue(true);
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      await expect(DataverseService.getData()).resolves.toBeDefined();
+      expect(warnSpy).toHaveBeenCalled();
+      warnSpy.mockRestore();
+    });
+
+    it("updates existing environmentvariablevalue row when mismatch is fixed", async () => {
+      getAppContext.mockResolvedValue({
+        app: {
+          environmentId: "new-env",
+          appId: "new-app",
+        },
+      });
+      getEnvVarDefinitions.mockResolvedValue({
+        success: true,
+        data: [
+          {
+            environmentvariabledefinitionid: "def-1",
+            schemaname: "ds_DecisionFlowAppBaseUrl",
+            defaultvalue: "",
+          },
+        ],
+      });
+      getEnvVarValues
+        .mockResolvedValueOnce({
+          success: true,
+          data: [
+            {
+              environmentvariablevalueid: "val-existing",
+              value: "https://apps.powerapps.com/play/e/old-env/app/old-app",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          data: [
+            {
+              environmentvariablevalueid: "val-existing",
+              value: "https://apps.powerapps.com/play/e/new-env/app/new-app",
+            },
+          ],
+        });
+      updateEnvVarValue.mockResolvedValue({
+        success: true,
+        data: { environmentvariablevalueid: "val-existing" },
+      });
+
+      const { DataverseService } = await import("./dataverse-service");
+      const updated = await DataverseService.upsertAppBaseUrl();
+
+      expect(updateEnvVarValue).toHaveBeenCalledWith("val-existing", {
+        value: "https://apps.powerapps.com/play/e/new-env/app/new-app",
+      });
+      expect(updated.state).toBe("ok");
     });
   });
 });

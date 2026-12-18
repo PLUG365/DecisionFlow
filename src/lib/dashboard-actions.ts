@@ -19,7 +19,7 @@ export type DashboardActionInput = {
   now: Date;
 };
 
-function comparableGuid(value: string | null | undefined): string | null {
+export function comparableGuid(value: string | null | undefined): string | null {
   return normalizeGuid(value)?.replace(/^\{|\}$/g, "") ?? null;
 }
 

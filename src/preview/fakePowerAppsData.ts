@@ -56,7 +56,7 @@ const client = {
   },
   async executeAsync(request: unknown): Promise<Result<unknown>> {
     log('execute', request)
-    const op = (request as { connectorOperation?: { tableName?: string; operationName?: string; parameters?: { Copilot?: string; input?: { text?: string } } } }).connectorOperation
+    const op = (request as { connectorOperation?: { tableName?: string; parameters?: { input?: { text?: string } } } }).connectorOperation
     // 提出前の AI 判断フロー。本物はフローが申請に結果を書き込むので、同じ列をメモリ上で埋める（文は架空）。
     if (op?.tableName === 'application_generateaidecision') {
       const app = tables.ds_applications?.find(r => r.ds_applicationid === op.parameters?.input?.text)
@@ -66,13 +66,6 @@ const client = {
         ds_aidecisionupdatedat: new Date().toISOString(),
       })
       return ok({ ok: app ? 'true' : 'false', message: app ? '' : 'preview: application not found' })
-    }
-    // 申請先の候補（VITE_DECISIONFLOW_ROUTING_AGENT=preview-agent で起動したときだけ）。架空の理由文を返す。
-    if (op?.operationName === 'ExecuteCopilotAsyncV2' && op.parameters?.Copilot === 'preview-agent') {
-      return ok({ lastResponse: JSON.stringify([
-        { index: 0, reason: '値引きや特別条件の申請を受け付けているため。' },
-        { index: 1, reason: '業務改革に関わる投資であれば、こちらでも判断できます。' },
-      ]) })
     }
     return ok({})
   },

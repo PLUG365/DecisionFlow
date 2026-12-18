@@ -14,10 +14,12 @@ import {
   useApplications,
   useCategories,
   useCurrentSystemUser,
+  useDecisionFlowData,
   useDecisionOptions,
   useDecisions,
   useSystemUsers,
 } from "@/hooks/use-decisionflow";
+import { formatApprovalGroupLabel } from "@/lib/approval-groups";
 import {
   ApplicationStage,
   stageMeta,
@@ -98,12 +100,14 @@ function QueueColumn({
 
 function QueueCard({
   application,
+  groupName,
   categoryName,
   deciderName,
   decisionOptionName,
   onClick,
 }: {
   application: Application;
+  groupName: string;
   categoryName: string;
   deciderName: string;
   decisionOptionName?: string;
@@ -127,6 +131,11 @@ function QueueCard({
           {dueStatus === "today" && (
             <Badge variant="secondary" className="text-[10px]">
               期限当日
+            </Badge>
+          )}
+          {groupName && (
+            <Badge variant="outline" className="text-[10px] border-primary/40 text-primary">
+              {groupName}
             </Badge>
           )}
           {categoryName && (
@@ -170,8 +179,19 @@ export default function QueuePage() {
   const { data: decisions = [] } = useDecisions();
   const { data: decisionOptions = [] } = useDecisionOptions();
   const { data: users = [] } = useSystemUsers();
+  const { data: flowData } = useDecisionFlowData();
   const { systemUserId } = useCurrentSystemUser();
 
+  const groupMap = useMemo(
+    () =>
+      new Map(
+        (flowData?.approvalGroups ?? []).map((group) => [
+          group.ds_approvalgroupid,
+          formatApprovalGroupLabel(group),
+        ]),
+      ),
+    [flowData?.approvalGroups],
+  );
   const categoryMap = useMemo(
     () => new Map(categories.map((item) => [item.ds_categoryid, item.ds_name])),
     [categories],
@@ -244,14 +264,21 @@ export default function QueuePage() {
             <SelectContent>
               <SelectItem value="all">すべてのカテゴリ</SelectItem>
               <SelectItem value="unassigned">未分類</SelectItem>
-              {categoryOptions.map((category) => (
-                <SelectItem
-                  key={category.ds_categoryid}
-                  value={category.ds_categoryid}
-                >
-                  {category.ds_name}
-                </SelectItem>
-              ))}
+              {categoryOptions.map((category) => {
+                const groupLabel = category._ds_approvalgroupid_value
+                  ? groupMap.get(category._ds_approvalgroupid_value)
+                  : "";
+                return (
+                  <SelectItem
+                    key={category.ds_categoryid}
+                    value={category.ds_categoryid}
+                  >
+                    {groupLabel
+                      ? `${groupLabel} / ${category.ds_name}`
+                      : category.ds_name}
+                  </SelectItem>
+                );
+              })}
             </SelectContent>
           </Select>
         </div>
@@ -271,6 +298,12 @@ export default function QueuePage() {
                 <QueueCard
                   key={application.ds_applicationid}
                   application={application}
+                  groupName={
+                    application._ds_approvalgroupid_value
+                      ? (groupMap.get(application._ds_approvalgroupid_value) ??
+                        "")
+                      : ""
+                  }
                   categoryName={
                     application._ds_categoryid_value
                       ? (categoryMap.get(application._ds_categoryid_value) ??
