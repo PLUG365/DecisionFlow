@@ -411,7 +411,7 @@ export default function HelpPage() {
                 DecisionFlow アシスタントを公開する（Teams / Microsoft 365 Copilot、任意）
               </span>
               <p className="mt-1">
-                Copilot Studio で「DecisionFlow アシスタント」を開き、本人接続の Dataverse MCP ツールが有効であることを確認して公開します（未公開でもアプリ本体は利用できます）。
+                移送先の Copilot Studio で「DecisionFlow アシスタント」の「ツール」から「Microsoft Dataverse MCP サーバー」を開きます。認証は「エンド ユーザー アカウント」を選び、「すべて許可」をオフにします。Read query、Search、Describe の3つだけがオンであることを確認し、保存して公開します。
               </p>
             </li>
           </ol>

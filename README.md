@@ -107,11 +107,12 @@ GitHub Release に公開されたソリューションZipを使って、Decision
 1. Power Automate でインポートされたフローを開き、接続エラーがないことを確認する
 2. 必要なフローがオフになっている場合はオンにする
 3. Code Apps のアプリを一度開き、初期カテゴリ、各カテゴリの初期レギュレーション、固定判断選択肢が自動作成されることを確認する
-4. Power Automate で、アプリから呼ぶフロー3本に、DecisionFlow 利用者用の Entra セキュリティグループを **Run only users** として登録する（[導入手順 9-4](docs/DEPLOY_SETUP.md)）。
+4. Power Automate で、アプリから呼ぶフロー2本に、DecisionFlow 利用者用の Entra セキュリティグループを **Run only users** として登録する（[導入手順 9-4](docs/DEPLOY_SETUP.md)）。
 5. Power Platform 管理センターで `DecisionFlow-Deciders` グループチームを作成・関連付けし、`ds_Decider` ロールを割り当てる
 6. 利用者に `ds_Applicant`、管理者に `ds_Admin` を割り当てる
 7. Code Apps のアプリを開き、申請作成・提出・判断キュー表示が動くことを確認する
 8. 通知メールにリンクを入れる場合は、ソリューション環境変数 `ds_DecisionFlowAppBaseUrl` を導入先環境の値に設定する
+9. Teams / Microsoft 365 Copilot でアシスタントを使う場合は、移送先で本人接続と読み取りツール3件の許可を確認してから公開する。[導入手順 10](docs/DEPLOY_SETUP.md#10-decisionflow-アシスタントを読み取り専用で公開する任意)
 
 リンク用のソリューション環境変数:
 

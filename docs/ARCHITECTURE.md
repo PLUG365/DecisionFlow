@@ -547,9 +547,9 @@ code interpreter が要る。だが入れるとモデルが黙る。**この2つ
 
 ---
 
-## 6. （欠番）Copilot Studio エージェント
+## 6. DecisionFlow アシスタントの読み取り権限
 
-2026-12-18 に撤去した（`docs/plans/2026-12-18_承認グループ中心への作り直し.md` 5章）。アプリ内の AI は AI Builder のプロンプトだけで構成する。
+Teams / Microsoft 365 Copilot の `ds_decisionflow_v2` は、Dataverse MCP に利用者本人の資格（`authMode: Invoker`）で接続する。本人が閲覧できるデータを対象に、`allowedTools` で `read_query`、`search`、`describe` の3つだけを許可する。作成・更新・削除や任意の API 呼び出しは許可しない。書き込みの依頼には、環境変数 `ds_DecisionFlowAppBaseUrl` から取得したアプリリンクを案内する。アプリ内の AI は AI Builder のプロンプトを使う。
 
 ---
 
@@ -726,5 +726,5 @@ UI は「失敗しました」ではなく「まだ開けません」と伝え�
    - 環境変数 `ds_DecisionFlowAppBaseUrl` が `OK` であることを確認（システム管理者権限がある場合は初回表示時に現在環境の URL が自動登録され、未設定・不一致時も「自動設定／更新」ボタンから 1 クリックで登録できる）。
    - 「承認グループ」から最初の承認グループを作成（作成時にプラグインがアクセスチームと標準5カテゴリを自動生成する）。
    - 「AI接続を確認」ボタンを押し、疎通が `OK`（403 でないこと）を確認。
-6. （任意・第2の入口）Copilot Studio で `DecisionFlow アシスタント`（`ds_decisionflow_v2`）を開き、同梱されている本人接続の Dataverse MCP ツールの接続状態を確認して保存・公開し、Teams / Microsoft 365 Copilot チャネルを有効化する。
+6. （任意）移送先で本人接続と読み取りツール3件の許可を確認してから、DecisionFlow アシスタントを公開し、Teams / Microsoft 365 Copilot チャネルを有効化する。[導入手順 10](DEPLOY_SETUP.md#10-decisionflow-アシスタントを読み取り専用で公開する任意)
 7. 試験ユーザー本人のサインインで、自グループの申請・カテゴリ編集と、他グループの申請・カテゴリが見えない／書けないことを最終確認する。

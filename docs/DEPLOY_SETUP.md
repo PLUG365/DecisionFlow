@@ -281,7 +281,7 @@ npx power-apps add-flow --flow-id {ApplicationResource_DescribeLink の workflow
 `src/generated` は git 管理外で復元が効かないため、フローを外すときは
 `remove-flow --flow-id ...` を使ってください。
 
-### 9-4. フロー3本の実行専用ユーザーを設定する
+### 9-4. フロー2本の実行専用ユーザーを設定する
 
 **利用者には2つとも要ります。片方だけでは呼び出せません。**
 
@@ -346,9 +346,15 @@ ds_DecisionFlowAppBaseUrl=https://apps.powerapps.com/play/e/{ENVIRONMENT_ID}/app
 
 未設定でも各スクリプトはエラーにならず、通知メール内の該当リンクだけ空になります。
 
-## 10. （欠番）Copilot Studio エージェント
+## 10. DecisionFlow アシスタントを読み取り専用で公開する（任意）
 
-2026-12-18 に撤去した（`docs/plans/2026-12-18_承認グループ中心への作り直し.md` 5章）。
+Teams / Microsoft 365 Copilot でアシスタントを使う場合は、移送先で公開する前に次の設定を確認します。利用者がアプリで編集権限を持っていても、エージェントには照会に必要なツールだけを許可します。
+
+1. インポート先の Copilot Studio で「DecisionFlow アシスタント」(`ds_decisionflow_v2`) を開き、「ツール」から「Microsoft Dataverse MCP サーバー」を選びます。認証が「エンド ユーザー アカウント」になっていることを確認します。
+2. 「ツールのアクセス許可」で「すべて許可」をオフにし、オンの項目が **Read query**（`read_query`）、**Search**（`search`）、**Describe**（`describe`）の3つだけであることを確認します。`search_data` と `invoke_api` を含む他の項目はオフにします。
+3. 設定を保存し、ツールを開き直して認証と3つの許可を再確認してから公開します。公開後、一般利用者で閲覧可能な申請を照会し、書き込みの依頼には移送先のアプリリンクが案内されることを確認します。
+
+移送用 ZIP を作成する際も、`botcomponents/ds_decisionflow_v2.tool.*/data` 内の `authMode: Invoker` と上記3件の `allowedTools` を確認します。2026-12-19 の DevTest 公開版と同日のマネージド ZIP でこの組み合わせを確認済みです。移送先ではインポートまたはアップグレードのたびに手順1〜3を実施します。
 
 ## 11. 通知フローをデプロイしてリンク用の環境変数を設定する
 
