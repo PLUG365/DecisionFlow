@@ -212,7 +212,7 @@ def main(argv: list[str] | None = None, api=None) -> int:
                 "language": 1033,
                 "authenticationmode": 2,
                 "authenticationtrigger": 1,
-                "accesscontrolpolicy": 2,
+                "accesscontrolpolicy": 1,
                 "template": TEMPLATE,
                 "configuration": json.dumps(merged_cfg, ensure_ascii=False),
             },
