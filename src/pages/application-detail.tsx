@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -545,30 +545,7 @@ export default function ApplicationDetailPage() {
     queryClient,
   ]);
 
-  /**
-   * 担当の決裁者が、AI判断のない提出済みの申請を開いたときに1回だけ自動で作る。
-   * 以前の「提出直後に1回」と回数は同じ（2026-12-16、docs/AI_DECISION_GROUP_ONLY.md）。
-   * 失敗しても再試行はしない。ボタンから実行し直せる。
-   */
-  const autoAiRunFor = useRef<string | null>(null);
-  const autoRunAi = Boolean(groupId && access?.canRunAi);
-  const generateAiMutate = generateAi.mutate;
-  useEffect(() => {
-    if (!id || !flowData || !autoRunAi || autoAiRunFor.current === id) return;
-    // 読めない（null）ときは作らない。作っても見えず、開くたびに作り直してしまうため。
-    if (!Array.isArray(flowData.aiDecisions)) return;
-    if (latestAiDecision(flowData.aiDecisions, id)) return;
-    autoAiRunFor.current = id;
-    generateAiMutate(id, {
-      onError: (error) =>
-        toast.error(
-          getOperationErrorMessage(
-            error,
-            "AI判断を自動で作れませんでした。「AI判断更新」から実行し直せます。",
-          ),
-        ),
-    });
-  }, [id, flowData, autoRunAi, generateAiMutate, toast]);
+  // AI判断は開いたときに自動実行せず、判断者が「AI判断を作る」を押したときだけ実行する（2026-12-18）。
 
   if (isApplicationLoading || (groupId && isIdentityLoading)) {
     return (
@@ -652,12 +629,48 @@ export default function ApplicationDetailPage() {
   const handleGenerateAiDecision = () => {
     if (!id || !canRunAi || generateAi.isPending) return;
     generateAi.mutate(id, {
-      onSuccess: () => toast.success("AI判断を更新しました"),
+      onSuccess: () =>
+        toast.success(aiView ? "AI判断を更新しました" : "AI判断を作成しました"),
       onError: (error) =>
         toast.error(
-          getOperationErrorMessage(error, "AI判断の更新に失敗しました。"),
+          getOperationErrorMessage(error, "AI判断の生成に失敗しました。"),
         ),
     });
+  };
+
+  const handlePostAiQuestion = (questionText: string) => {
+    const body = questionText.trim();
+    if (!body || !id || access?.canPost === false || createMessage.isPending) {
+      return;
+    }
+    createMessage.mutate(
+      {
+        ds_name: body.slice(0, 80),
+        ds_body: body,
+        ds_kind: MessageKind.Question,
+        _ds_applicationid_value: id,
+      },
+      {
+        onSuccess: () => toast.success("質問案を会話に投稿しました"),
+        onError: (error) =>
+          toast.error(
+            getOperationErrorMessage(error, "質問案の投稿に失敗しました。"),
+          ),
+      },
+    );
+  };
+
+  const handleApplyAiDraft = () => {
+    const draft = aiView?.comment?.trim();
+    if (!draft) return;
+    decisionDraft.update(draft);
+    if (!decisionOptionId && aiView?.optionText) {
+      const matched = decisionOptions.find(
+        (option) => option.ds_name === aiView.optionText?.trim(),
+      );
+      if (matched) setDecisionOptionId(matched.ds_decisionoptionid);
+    }
+    toast.success("判断理由の下書きを入力欄に入れました");
   };
 
   const handleCreateMessage = () => {
@@ -1661,109 +1674,239 @@ export default function ApplicationDetailPage() {
 
             {showAiCard && <Card className="min-w-0">
               <CardHeader className="space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <CardTitle className="text-base">AI判断</CardTitle>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <CardTitle className="text-base">AI判断支援</CardTitle>
                   {canRunAi && (
                     <Button
-                      variant="outline"
+                      variant={aiView ? "outline" : "default"}
                       size="sm"
                       onClick={handleGenerateAiDecision}
                       disabled={generateAi.isPending}
                     >
                       <Sparkles className="mr-2 h-4 w-4" aria-hidden="true" />
-                      AI判断更新
+                      {generateAi.isPending
+                        ? "AI判断を生成中..."
+                        : aiView
+                          ? "AI判断を更新"
+                          : "AI判断を作る"}
                     </Button>
                   )}
                 </div>
                 {groupId && (
                   <p className="text-xs text-muted-foreground">
-                    承認グループと管理者だけが見られます。申請者には表示されません。
+                    同じ承認グループ・同じカテゴリの規程と過去案件だけを参照します。申請者には表示されません。
                   </p>
                 )}
                 <p className="text-xs text-muted-foreground">
                   更新日時: {formatAiDecisionUpdatedAt(aiView?.updatedAt)}
                 </p>
-                {aiDecisionBasis.regulationContext && (
-                  <p className="text-xs text-muted-foreground">
-                    利用文脈:{" "}
-                    {aiDecisionBasis.regulationContext.audience ===
-                    "deciderReview"
-                      ? "判断者向け判断支援"
-                      : "申請者向け提出前確認"}{" "}
-                    / {aiDecisionBasis.regulationContext.message}
-                  </p>
-                )}
               </CardHeader>
-              <CardContent className="space-y-4 text-sm">
-                <div className="space-y-1">
-                  <p className="font-medium">申請概要</p>
-                  <p className="whitespace-pre-wrap text-muted-foreground">
-                    {aiView?.applicationSummary ||
-                      "まだ生成されていません。"}
-                  </p>
-                </div>
-                <div className="space-y-1">
-                  <p className="font-medium">会話概要</p>
-                  <p className="whitespace-pre-wrap text-muted-foreground">
-                    {aiView?.conversationSummary ||
-                      "まだ生成されていません。"}
-                  </p>
-                </div>
-                <div className="space-y-1">
-                  <p className="font-medium">推奨判断</p>
-                  {aiView?.optionText ? (
-                    <Badge variant="outline">
-                      {aiView.optionText}
-                    </Badge>
-                  ) : (
-                    <p className="text-muted-foreground">未生成</p>
-                  )}
-                </div>
-                <div className="space-y-1">
-                  <p className="font-medium">コメント</p>
-                  <p className="whitespace-pre-wrap text-muted-foreground">
-                    {aiView?.comment ||
-                      "まだ生成されていません。"}
-                  </p>
-                </div>
-                <div className="space-y-2">
-                  <p className="font-medium">リスク</p>
-                  {aiDecisionBasis.risks.length > 0 ? (
-                    <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
-                      {aiDecisionBasis.risks.map((risk) => (
-                        <li key={risk}>{risk}</li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-muted-foreground">未生成</p>
-                  )}
-                </div>
-                <div className="space-y-2">
-                  <p className="font-medium">類似案件</p>
-                  {aiDecisionBasis.similarCases.length > 0 ? (
+              <CardContent className="space-y-5 text-sm">
+                {generateAi.isPending && (
+                  <div
+                    className="flex items-center gap-3 rounded-lg border bg-muted/40 p-3 text-sm"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <div className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+                    <p className="text-muted-foreground">
+                      同じグループ・同じカテゴリの過去案件と規程を照合しています…
+                    </p>
+                  </div>
+                )}
+
+                {!aiView && !generateAi.isPending ? (
+                  <div className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+                    まだ生成されていません。必要なタイミングで「AI判断を作る」を押すと、規程判定・申請者への質問案・過去案件比較・判断理由の下書きを作成します。
+                  </div>
+                ) : aiView ? (
+                  <>
+                    {/* 道具1: 規程の項目ごとの判定 */}
                     <div className="space-y-2">
-                      {aiDecisionBasis.similarCases.map((item) => (
-                        <div key={item.title} className="rounded-md border p-2">
-                          <p className="font-medium">{item.title}</p>
-                          {item.decision && (
-                            <p className="text-muted-foreground">
-                              判断: {item.decision}
-                            </p>
-                          )}
-                          {item.reason && (
-                            <p className="text-muted-foreground">
-                              {item.reason}
-                            </p>
+                      <p className="font-semibold">1. 規程の項目ごとの判定</p>
+                      {aiDecisionBasis.regulationChecks.length > 0 ? (
+                        <ul className="space-y-2">
+                          {aiDecisionBasis.regulationChecks.map((check, idx) => (
+                            <li
+                              key={`${check.label}-${idx}`}
+                              className="rounded-md border p-2.5 space-y-1"
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Badge
+                                  variant={
+                                    check.status === "met"
+                                      ? "default"
+                                      : check.status === "missing"
+                                        ? "destructive"
+                                        : "secondary"
+                                  }
+                                  className="text-[11px]"
+                                >
+                                  {check.status === "met"
+                                    ? "満たしている"
+                                    : check.status === "missing"
+                                      ? "足りない"
+                                      : "判断できない"}
+                                </Badge>
+                                <span className="font-medium">{check.label}</span>
+                              </div>
+                              <p className="text-muted-foreground whitespace-pre-wrap">
+                                {check.detail}
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : aiDecisionBasis.otherRisks.length > 0 ? (
+                        <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+                          {aiDecisionBasis.otherRisks.map((risk) => (
+                            <li key={risk}>{risk}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-muted-foreground">
+                          規程の項目別指摘はありません。
+                        </p>
+                      )}
+                    </div>
+
+                    {/* 道具2: 申請者への質問案 */}
+                    <div className="space-y-2">
+                      <p className="font-semibold">2. 申請者への質問案</p>
+                      {aiDecisionBasis.questionDrafts.length > 0 ? (
+                        <ul className="space-y-2">
+                          {aiDecisionBasis.questionDrafts.map((question, idx) => (
+                            <li
+                              key={`${question}-${idx}`}
+                              className="flex flex-col gap-2 rounded-md border bg-muted/20 p-2.5 sm:flex-row sm:items-start sm:justify-between"
+                            >
+                              <p className="min-w-0 flex-1 whitespace-pre-wrap text-foreground">
+                                {question}
+                              </p>
+                              {access?.canPost !== false && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="shrink-0"
+                                  disabled={createMessage.isPending}
+                                  onClick={() => handlePostAiQuestion(question)}
+                                >
+                                  会話に投稿
+                                </Button>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-muted-foreground">
+                          追加質問の提案はありません。
+                        </p>
+                      )}
+                    </div>
+
+                    {/* 道具3: 過去案件との比較 */}
+                    <div className="space-y-2">
+                      <p className="font-semibold">3. 過去案件との比較</p>
+                      {aiDecisionBasis.similarCases.length > 0 ? (
+                        <div className="space-y-2">
+                          {aiDecisionBasis.similarCases.map((item) => (
+                            <div
+                              key={item.title}
+                              className="rounded-md border p-2.5 space-y-1"
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="font-medium">{item.title}</p>
+                                {item.decision && (
+                                  <Badge variant="outline">
+                                    {item.decision}
+                                  </Badge>
+                                )}
+                              </div>
+                              {item.reason && (
+                                <p className="text-muted-foreground whitespace-pre-wrap">
+                                  {item.reason}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-muted-foreground">
+                          {aiDecisionBasis.rawText ||
+                            "同じグループ・同じカテゴリの比較対象案件はありません。"}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* 道具4: 判断理由の下書き */}
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-semibold">4. 判断理由の下書き</p>
+                          {aiView.optionText && (
+                            <Badge variant="outline">
+                              推奨: {aiView.optionText}
+                            </Badge>
                           )}
                         </div>
-                      ))}
+                        {canDecide && !latestDecision && aiView.comment && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={handleApplyAiDraft}
+                          >
+                            判断理由欄に入れる
+                          </Button>
+                        )}
+                      </div>
+                      <p className="rounded-md border bg-muted/20 p-3 whitespace-pre-wrap text-foreground">
+                        {aiView.comment || "下書きは生成されていません。"}
+                      </p>
                     </div>
-                  ) : (
-                    <p className="text-muted-foreground">
-                      {aiDecisionBasis.rawText || "未生成"}
-                    </p>
-                  )}
-                </div>
+
+                    {/* 補足: 申請・会話の要約とその他の注意点 */}
+                    {(aiView.applicationSummary ||
+                      aiDecisionBasis.otherRisks.length > 0) && (
+                      <details className="rounded-md border p-2.5 text-xs text-muted-foreground">
+                        <summary className="cursor-pointer font-medium text-foreground">
+                          要約とその他の注意点を見る
+                        </summary>
+                        <div className="mt-2 space-y-2">
+                          {aiView.applicationSummary && (
+                            <div>
+                              <p className="font-medium text-foreground">申請概要</p>
+                              <p className="whitespace-pre-wrap">
+                                {aiView.applicationSummary}
+                              </p>
+                            </div>
+                          )}
+                          {aiView.conversationSummary && (
+                            <div>
+                              <p className="font-medium text-foreground">会話概要</p>
+                              <p className="whitespace-pre-wrap">
+                                {aiView.conversationSummary}
+                              </p>
+                            </div>
+                          )}
+                          {aiDecisionBasis.regulationChecks.length > 0 &&
+                            aiDecisionBasis.otherRisks.length > 0 && (
+                              <div>
+                                <p className="font-medium text-foreground">
+                                  その他の注意点
+                                </p>
+                                <ul className="list-disc space-y-1 pl-4">
+                                  {aiDecisionBasis.otherRisks.map((risk) => (
+                                    <li key={risk}>{risk}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                        </div>
+                      </details>
+                    )}
+                  </>
+                ) : null}
               </CardContent>
             </Card>}
           </div>

@@ -418,10 +418,11 @@ describe("DataverseService.generateAiDecision (group only)", () => {
     expect(pastQuery.filter).toContain(`_ds_categoryid_value eq ${category}`);
     expect(pastQuery.filter).toContain("ds_stage eq 100000004");
     expect(pastQuery.filter).toContain(`ds_applicationid ne ${appId}`);
-    expect(pastQuery.top).toBe(30);
+    expect(pastQuery.top).toBe(10);
     const sent = JSON.parse(runAiDecision.mock.calls[0][0].text);
     expect(sent.applicationId).toBe(appId);
-    expect(sent.similarCases).toContain("過去本文");
+    expect(sent.similarCases).toContain("同じ");
+    expect(sent.similarCases).not.toContain("過去本文");
     expect(sent.similarCases).toContain("理由");
     expect(sent.similarCases).not.toContain("見せない");
     expect(sent.similarCases).not.toContain("別カテゴリ本文");
@@ -472,7 +473,11 @@ describe("DataverseService.generateAiDecision (group only)", () => {
 
     const view = await DataverseService.checkRegulation({ title: "題", body: "本文", regulation: "規程" });
 
-    expect(view).toEqual({ verdict: "規程に沿っている", comment: "コメント", findings: [{ category: "期限", detail: "期限を書くとよい" }] });
+    expect(view).toEqual({
+      verdict: "規程に沿っている",
+      comment: "コメント",
+      findings: [{ status: "missing", category: "期限", detail: "期限を書くとよい" }],
+    });
     const sent = JSON.parse(runAiDecision.mock.calls[0][0].text);
     expect(sent.similarCases).not.toContain("過去");
     for (const read of [getApplicationRecord, getMessages, getResources, getApplications, getDecisions]) {

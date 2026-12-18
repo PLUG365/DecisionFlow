@@ -12,11 +12,10 @@ import {
 } from "@/types/decisionflow";
 import { normalizeGuid } from "./decisionflow-utils";
 
-export const SIMILAR_CASE_LIMIT = 30;
+export const SIMILAR_CASE_LIMIT = 10;
 
 export type SimilarCase = {
   title: string;
-  body?: string;
   decision?: string;
   rationale?: string;
   decidedAt?: string;
@@ -86,7 +85,6 @@ export function selectSimilarCases(input: {
       const decision = latest.get(normalizeGuid(a.ds_applicationid) ?? "");
       return {
         title: a.ds_name,
-        body: a.ds_body,
         decision: decision ? optionName.get(normalizeGuid(decision._ds_decisionoptionid_value) ?? "") : undefined,
         rationale: decision?.ds_rationale,
         decidedAt: decision?.ds_decidedat ?? a.modifiedon,
@@ -116,6 +114,11 @@ export function buildPromptInputs(input: {
     applicationId: application.ds_applicationid,
     application: [
       "利用文脈: 判断者向け判断支援",
+      "出力ルール:",
+      "- risks には規程の項目ごとの判定を category「規程[充足] 項目名」「規程[不足] 項目名」「規程[不明] 項目名」、detail「本文の根拠と判定理由」で出力する。",
+      "- 足りない情報を申請者に確認する質問案があれば、risks に category「質問案」、detail「申請者へそのまま送れる具体的な質問文」で出力する。",
+      "- similarCases には同じグループ・同じカテゴリの過去案件の結論・理由と、今回の申請との似ている点・違う点を出力する。",
+      "- comment には判断者がそのまま判断理由欄へ使える簡潔な判断理由の下書きを書く。",
       `タイトル: ${application.ds_name}`,
       `本文: ${application.ds_body ?? ""}`,
       `希望期限: ${application.ds_duedate || "未設定"}`,
@@ -153,7 +156,8 @@ export function buildRegulationCheckInputs(form: {
     applicationId: "",
     application: [
       "利用文脈: 申請者向けの提出前の規程確認。判断者の判断を予想しない。判断選択肢は規程への適合度を表す。",
-      "comment には規程に照らした助言を書き、risks には規程の該当箇所ごとに、足りない情報と修正例を書く。",
+      "comment には規程に照らした全体の助言を簡潔に書く。",
+      "risks には規程の項目ごとに、category を「規程[充足] 項目名」「規程[不足] 項目名」「規程[不明] 項目名」のいずれかにし、detail に根拠または足りない情報と直し方を書く。",
       "類似案件・会話・資料は渡していない。それらには触れず、similarCases は空配列で返す。",
       `タイトル: ${form.title.trim()}`,
       `本文: ${form.body.trim()}`,
@@ -167,11 +171,34 @@ export function buildRegulationCheckInputs(form: {
   };
 }
 
+export type RegulationCheckStatus = "met" | "missing" | "unknown";
+
+export type RegulationCheckFinding = {
+  status: RegulationCheckStatus;
+  category: string;
+  detail: string;
+};
+
 export type RegulationCheckView = {
   verdict: string;
   comment: string;
-  findings: { category: string; detail: string }[];
+  findings: RegulationCheckFinding[];
 };
+
+const REGULATION_STATUS_RE = /^規程\[(充足|不足|不明)\]\s*(.*)$/;
+
+function parseRegulationFindingCategory(raw: string): {
+  status: RegulationCheckStatus;
+  label: string;
+} {
+  const match = raw.match(REGULATION_STATUS_RE);
+  if (match) {
+    const status: RegulationCheckStatus =
+      match[1] === "充足" ? "met" : match[1] === "不足" ? "missing" : "unknown";
+    return { status, label: match[2].trim() || raw };
+  }
+  return { status: "missing", label: raw };
+}
 
 export function toRegulationCheckView(result: AiFlowResult): RegulationCheckView {
   const verdict = REGULATION_CHECK_OPTIONS.find((o) => o === result.recommendedOption.trim()) ?? "判断できない";
@@ -179,10 +206,11 @@ export function toRegulationCheckView(result: AiFlowResult): RegulationCheckView
     if (!item || typeof item !== "object") return [];
     const record = item as Record<string, unknown>;
     const detail = typeof record.detail === "string" ? record.detail.trim() : "";
-    const category = typeof record.category === "string" ? record.category.trim() : "";
+    const rawCategory = typeof record.category === "string" ? record.category.trim() : "";
     // 類似案件は渡していないので、AIがそれに触れた指摘は規程の指摘ではない（2026-12-17 DevTest で確認）。
-    if (!detail || /類似(案件|事例)/.test(`${category}${detail}`)) return [];
-    return [{ category, detail }];
+    if (!detail || /類似(案件|事例)/.test(`${rawCategory}${detail}`)) return [];
+    const parsed = parseRegulationFindingCategory(rawCategory);
+    return [{ status: parsed.status, category: parsed.label, detail }];
   });
   return { verdict, comment: result.comment.trim(), findings };
 }

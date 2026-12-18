@@ -62,7 +62,8 @@ describe("selectSimilarCases", () => {
       decisionOptions: options,
     });
     expect(cases.map((c) => c.title)).toEqual(["申請same"]);
-    expect(cases[0]).toMatchObject({ body: "本文same", decision: "承認", rationale: "理由" });
+    expect(cases[0]).toMatchObject({ decision: "承認", rationale: "理由" });
+    expect("body" in cases[0]).toBe(false);
   });
 
   it("compares group ids case-insensitively", () => {
@@ -75,14 +76,14 @@ describe("selectSimilarCases", () => {
     expect(cases).toHaveLength(1);
   });
 
-  it("uses the latest decision and returns the newest 30", () => {
-    const applications = Array.from({ length: 35 }, (_, i) => app(`a${i}`));
+  it("uses the latest decision and returns the newest 10", () => {
+    const applications = Array.from({ length: 15 }, (_, i) => app(`a${i}`));
     const decisions = applications.flatMap((a, i) => [
       decision(a.ds_applicationid, `2026-01-${String(i % 28 + 1).padStart(2, "0")}T00:00:00Z`, "古い"),
       decision(a.ds_applicationid, `2026-11-${String(i % 28 + 1).padStart(2, "0")}T0${i % 10}:00:00Z`, `新しい${i}`),
     ]);
     const cases = selectSimilarCases({ target, applications, decisions, decisionOptions: options });
-    expect(cases).toHaveLength(30);
+    expect(cases).toHaveLength(10);
     expect(cases.every((c) => c.rationale?.startsWith("新しい"))).toBe(true);
     const times = cases.map((c) => c.decidedAt ?? "");
     expect([...times].sort().reverse()).toEqual(times);
@@ -138,7 +139,7 @@ describe("buildPromptInputs", () => {
       ],
       resources: [{ ds_applicationresourceid: "r", ds_name: "資料", ds_url: "https://example.invalid/a", _ds_applicationid_value: "t" }],
       decisionOptions: options,
-      similarCases: [{ title: "過去", body: "過去本文", decision: "承認", rationale: "理由", decidedAt: "2026-11-01" }],
+      similarCases: [{ title: "過去", decision: "承認", rationale: "理由", decidedAt: "2026-11-01" }],
     });
     expect(Object.keys(inputs).sort()).toEqual([
       "application", "applicationId", "categoryRegulation", "conversation", "decisionOptions", "resources", "similarCases",
@@ -150,7 +151,8 @@ describe("buildPromptInputs", () => {
     expect(inputs.conversation.indexOf("一件目")).toBeLessThan(inputs.conversation.indexOf("二件目"));
     expect(inputs.conversation).not.toContain("別の申請");
     expect(inputs.resources).toContain("https://example.invalid/a");
-    expect(inputs.similarCases).toContain("過去本文");
+    expect(inputs.similarCases).toContain("過去");
+    expect(inputs.similarCases).toContain("理由");
     expect(inputs.similarCases).toContain("同じ承認グループ");
     expect(inputs.categoryRegulation).toBe("カテゴリ別レギュレーション: 提出時の規程");
     expect(inputs.decisionOptions).toContain("承認");
@@ -290,8 +292,16 @@ describe("regulation check (applicant, before submitting)", () => {
   it("maps the AI result to a verdict and findings, never to a decision", () => {
     const base = { applicationSummary: "", conversationSummary: "", comment: " 助言 ", similarCases: [] };
     expect(toRegulationCheckView({ ...base, recommendedOption: "修正・追記が必要", risks: [
+      { category: "規程[充足] 目的", detail: "出張目的が記載されています" },
       { category: "宿泊", detail: "金額の記載がありません" }, { category: "空" }, "文字列", null,
-    ] })).toEqual({ verdict: "修正・追記が必要", comment: "助言", findings: [{ category: "宿泊", detail: "金額の記載がありません" }] });
+    ] })).toEqual({
+      verdict: "修正・追記が必要",
+      comment: "助言",
+      findings: [
+        { status: "met", category: "目的", detail: "出張目的が記載されています" },
+        { status: "missing", category: "宿泊", detail: "金額の記載がありません" },
+      ],
+    });
     expect(toRegulationCheckView({ ...base, recommendedOption: "承認", risks: [] }).verdict).toBe("判断できない");
   });
 
@@ -301,6 +311,6 @@ describe("regulation check (applicant, before submitting)", () => {
       { category: "その他", detail: "申請者向けの規程確認では類似案件を使用しないため、比較していません" },
       { category: "類似事例", detail: "参照なし" },
       { category: "宿泊", detail: "金額の記載がありません" },
-    ] }).findings).toEqual([{ category: "宿泊", detail: "金額の記載がありません" }]);
+    ] }).findings).toEqual([{ status: "missing", category: "宿泊", detail: "金額の記載がありません" }]);
   });
 });
