@@ -30,7 +30,6 @@ import {
 import { createAiDecision, listAiDecisions } from "./ai-decisions-service";
 import { isPermissionDeniedError } from "@/lib/operation-error";
 import {
-  DEFAULT_CATEGORIES,
   DEFAULT_DECISION_OPTIONS,
   getMissingInitialRows,
 } from "@/lib/initial-data";
@@ -192,65 +191,22 @@ export const DataverseService = {
     categories: Category[];
     decisionOptions: DecisionOption[];
   }) {
-    const categoriesToCreate =
-      input.categories.length === 0 ? DEFAULT_CATEGORIES : [];
-    const defaultCategoryByName = new Map<
-      string,
-      (typeof DEFAULT_CATEGORIES)[number]
-    >(DEFAULT_CATEGORIES.map((category) => [category.ds_name, category]));
-    const categoriesToBackfill: Array<{
-      id: string;
-      ds_regulationtext: string;
-    }> = [];
-    if (input.categories.length > 0) {
-      for (const category of input.categories) {
-        const defaultCategory = defaultCategoryByName.get(category.ds_name);
-        if (
-          defaultCategory?.ds_regulationtext?.trim() &&
-          !category.ds_regulationtext?.trim() &&
-          category.ds_categoryid
-        ) {
-          categoriesToBackfill.push({
-            id: category.ds_categoryid,
-            ds_regulationtext: defaultCategory.ds_regulationtext,
-          });
-        }
-      }
-    }
+    // カテゴリは承認グループごと（2026-12-18）。グループを作るとプラグインが標準の5件を
+    // 同じ処理で入れるので、アプリはカテゴリを作らない。判断選択肢は全体共通のまま。
     const decisionOptionsToCreate = getMissingInitialRows(
       input.decisionOptions,
       DEFAULT_DECISION_OPTIONS,
     );
-
-    if (
-      categoriesToCreate.length === 0 &&
-      categoriesToBackfill.length === 0 &&
-      decisionOptionsToCreate.length === 0
-    ) {
-      return input;
-    }
+    if (decisionOptionsToCreate.length === 0) return input;
 
     // マスタを書けるのは ds_Admin だけ。ソリューションを取り込んだ直後の環境では、
-    // 管理者が最初にアプリを開いたときに初期データがそろう。ほかの人は何もしない。
+    // 管理者が最初にアプリを開いたときに判断選択肢がそろう。ほかの人は何もしない。
     if (!(await this.isCurrentUserAdmin())) return input;
 
-    await Promise.all([
-      ...categoriesToCreate.map((category) => this.createCategory(category)),
-      ...categoriesToBackfill.map((category) => this.updateCategory(category)),
-      ...decisionOptionsToCreate.map((option) =>
-        this.createDecisionOption(option),
-      ),
-    ]);
-
-    const [categories, decisionOptions] = await Promise.all([
-      categoriesToCreate.length > 0 || categoriesToBackfill.length > 0
-        ? this.getCategories()
-        : input.categories,
-      decisionOptionsToCreate.length > 0
-        ? this.getDecisionOptions()
-        : input.decisionOptions,
-    ]);
-    return { categories, decisionOptions };
+    await Promise.all(
+      decisionOptionsToCreate.map((option) => this.createDecisionOption(option)),
+    );
+    return { ...input, decisionOptions: await this.getDecisionOptions() };
   },
 
   async getApplications(): Promise<Application[]> {

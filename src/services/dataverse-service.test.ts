@@ -602,22 +602,15 @@ describe("DataverseService.getData", () => {
     await expect(DataverseService.canCreateApplication("user")).rejects.toThrow("offline");
   });
 
-  it("creates startup categories when empty and missing fixed decision options before returning data", async () => {
-    getCategories
-      .mockResolvedValueOnce({
-        success: true,
-        data: [],
-      })
-      .mockResolvedValueOnce({
-        success: true,
-        data: [
-          { ds_categoryid: "category-1", ds_name: "顧客案件" },
-          { ds_categoryid: "category-2", ds_name: "部内案件" },
-          { ds_categoryid: "category-3", ds_name: "課内案件" },
-          { ds_categoryid: "category-4", ds_name: "他部署案件" },
-          { ds_categoryid: "category-5", ds_name: "事務処理" },
-        ],
-      });
+  // 2026-12-18: カテゴリは承認グループごと。グループを作るとプラグインが5件を入れるので、
+  // アプリはグループのないカテゴリを作らず、既存カテゴリの規程も書き換えない。
+  it("creates only missing decision options and never creates or backfills categories", async () => {
+    getCategories.mockResolvedValue({
+      success: true,
+      data: [
+        { ds_categoryid: "category-1", ds_name: "顧客案件", ds_regulationtext: "" },
+      ],
+    });
     getDecisionOptions
       .mockResolvedValueOnce({
         success: true,
@@ -637,24 +630,13 @@ describe("DataverseService.getData", () => {
 
     const data = await DataverseService.getData();
 
-    expect(createCategory).toHaveBeenCalledTimes(5);
-    expect(createCategory).toHaveBeenCalledWith(
-      expect.objectContaining({
-        ds_name: "顧客案件",
-        ds_regulationtext: expect.stringContaining("顧客影響"),
-      }),
-    );
+    expect(createCategory).not.toHaveBeenCalled();
+    expect(updateCategory).not.toHaveBeenCalled();
     expect(createDecisionOption).toHaveBeenCalledTimes(2);
     expect(createDecisionOption).toHaveBeenCalledWith(
       expect.objectContaining({ ds_name: "却下" }),
     );
-    expect(data.categories.map((category) => category.ds_name)).toEqual([
-      "顧客案件",
-      "部内案件",
-      "課内案件",
-      "他部署案件",
-      "事務処理",
-    ]);
+    expect(data.categories.map((category) => category.ds_name)).toEqual(["顧客案件"]);
     expect(data.decisionOptions.map((option) => option.ds_name)).toEqual([
       "承認",
       "却下",
@@ -662,48 +644,8 @@ describe("DataverseService.getData", () => {
     ]);
   });
 
-  it("backfills regulation text for existing default categories without overwriting custom text", async () => {
-    getCategories
-      .mockResolvedValueOnce({
-        success: true,
-        data: [
-          {
-            ds_categoryid: "category-1",
-            ds_name: "顧客案件",
-            ds_regulationtext: "",
-          },
-          {
-            ds_categoryid: "category-2",
-            ds_name: "部内案件",
-            ds_regulationtext: "既存の運用ルール",
-          },
-          {
-            ds_categoryid: "category-x",
-            ds_name: "独自カテゴリ",
-            ds_regulationtext: "",
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        success: true,
-        data: [
-          {
-            ds_categoryid: "category-1",
-            ds_name: "顧客案件",
-            ds_regulationtext: "顧客影響を確認する。",
-          },
-          {
-            ds_categoryid: "category-2",
-            ds_name: "部内案件",
-            ds_regulationtext: "既存の運用ルール",
-          },
-          {
-            ds_categoryid: "category-x",
-            ds_name: "独自カテゴリ",
-            ds_regulationtext: "",
-          },
-        ],
-      });
+  it("does not create categories even when there are none", async () => {
+    getCategories.mockResolvedValue({ success: true, data: [] });
     getDecisionOptions.mockResolvedValue({
       success: true,
       data: [
@@ -714,18 +656,15 @@ describe("DataverseService.getData", () => {
     });
 
     const { DataverseService } = await import("./dataverse-service");
-    vi.spyOn(DataverseService, "isCurrentUserAdmin").mockResolvedValue(true);
+    const isAdmin = vi
+      .spyOn(DataverseService, "isCurrentUserAdmin")
+      .mockResolvedValue(true);
 
-    await DataverseService.getData();
+    const data = await DataverseService.getData();
 
+    expect(isAdmin).not.toHaveBeenCalled();
     expect(createCategory).not.toHaveBeenCalled();
-    expect(updateCategory).toHaveBeenCalledTimes(1);
-    expect(updateCategory).toHaveBeenCalledWith(
-      "category-1",
-      expect.objectContaining({
-        ds_regulationtext: expect.stringContaining("顧客影響"),
-      }),
-    );
+    expect(data.categories).toEqual([]);
   });
 
   it("leaves missing initial data alone when the user is not an administrator", async () => {

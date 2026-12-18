@@ -6,12 +6,17 @@ const groups = buildGroups([
   { ds_approvalgroupid:"c", ds_name:"旧組織", _ds_deciderid_value:"z", statecode:1 },
 ], [{_ds_approvalgroupid_value:"a",_ds_userid_value:"y"}])
 const categories = [
-  {ds_categoryid:"1", ds_name:"一般"},
+  {ds_categoryid:"1", ds_name:"営業用", _ds_approvalgroupid_value:"a"},
   {ds_categoryid:"2", ds_name:"開発用", _ds_approvalgroupid_value:"b"},
+  {ds_categoryid:"3", ds_name:"一般（グループなし）"},
 ]
 it("全グループを受付先とし既定担当者と兼務を保持",()=>{
   expect(groups.map(g=>g.approverIds)).toEqual([["x","y"],["y"],["z"]])
   expect(eligiblePatterns(categories,"a")).toEqual([categories[0]])
+})
+it("グループのないカテゴリはどの申請先でも選べない（2026-12-18、プラグインと同じ判定）",()=>{
+  expect(eligiblePatterns(categories,"b")).toEqual([categories[1]])
+  expect(validateRoute(groups,categories,"a","y","3")).toBeTruthy()
 })
 it("無効化したグループは閲覧判定に残し、受付先には出さない",()=>{
   expect(groups.find(g=>g.ds_approvalgroupid==="c")?.active).toBe(false)

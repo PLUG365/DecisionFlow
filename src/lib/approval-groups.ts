@@ -20,7 +20,8 @@ export function activeGroups(groups: ApprovalGroup[]) {
 }
 
 export function eligiblePatterns(categories: Category[], groupId: string) {
-  return categories.filter(c => !c._ds_approvalgroupid_value || c._ds_approvalgroupid_value === groupId)
+  // カテゴリは承認グループごと（2026-12-18）。グループのないカテゴリはプラグインも受け付けない。
+  return categories.filter(c => c._ds_approvalgroupid_value === groupId)
 }
 
 export function validateRoute(groups: ApprovalGroup[], categories: Category[], groupId: string, deciderId: string, categoryId: string, authorId?: string | null) {

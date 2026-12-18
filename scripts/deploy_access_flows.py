@@ -159,8 +159,9 @@ def build_grant_flow_clientdata(
                 {grant_payload_action: ["Succeeded"]},
             )
         }
-        if os.getenv("DECISIONFLOW_APPROVAL_GROUPS") == "1":
-            actions = _legacy_only(actions, prefix)
+        # 2026-12-18: approval groups are the only mode; this flow no longer grants anything
+        # for grouped applications (the plugin shares them synchronously).
+        actions = _legacy_only(actions, prefix)
         return _clientdata(_workflow_definition(actions=actions, triggers=triggers), connection_reference_logical_name)
     finally:
         PREFIX = previous_prefix

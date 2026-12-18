@@ -49,7 +49,8 @@ ENABLE_TEAMS = bool(TEAMS_GROUP_ID and TEAMS_CHANNEL_ID)
 
 
 def _group_mode() -> bool:
-    return os.getenv("DECISIONFLOW_APPROVAL_GROUPS") == "1"
+    # 2026-12-18: approval groups are the only mode (the DECISIONFLOW_APPROVAL_GROUPS flag is gone).
+    return True
 
 # Deprecated compatibility hooks for unit tests. Notification links are resolved
 # from solution environment variables at flow runtime, not from .env.

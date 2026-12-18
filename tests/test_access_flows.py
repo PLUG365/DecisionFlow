@@ -42,7 +42,7 @@ class AccessFlowDefinitionTests(unittest.TestCase):
         self.assertEqual(trigger["inputs"]["parameters"]["subscriptionRequest/message"], 1)
         self.assertEqual(trigger["inputs"]["parameters"]["subscriptionRequest/entityname"], "ds_participant")
 
-        payload_action = definition["actions"]["Build_grant_access_payload"]
+        payload_action = definition["actions"]["If_legacy_application"]["actions"]["Build_grant_access_payload"]
         self.assertEqual(payload_action["type"], "Compose")
         item = payload_action["inputs"]
         self.assertEqual(item["Target"]["@@odata.type"], "Microsoft.Dynamics.CRM.ds_application")
@@ -53,7 +53,7 @@ class AccessFlowDefinitionTests(unittest.TestCase):
         self.assertIn("ReadAccess", access_mask)
         self.assertIn("AppendToAccess", access_mask)
 
-        grant_action = definition["actions"]["Grant_application_access"]
+        grant_action = definition["actions"]["If_legacy_application"]["actions"]["Grant_application_access"]
         self.assertEqual(grant_action["runAfter"], {"Build_grant_access_payload": ["Succeeded"]})
         self.assertEqual(grant_action["inputs"]["host"]["operationId"], "PerformUnboundAction")
         self.assertTrue(grant_action["inputs"]["parameters"]["actionName"].endswith("GrantAccess"))

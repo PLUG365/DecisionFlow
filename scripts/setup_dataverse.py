@@ -34,40 +34,6 @@ if not DATAVERSE_URL or not SOLUTION_NAME or not PREFIX:
     raise SystemExit("DATAVERSE_URL, SOLUTION_NAME, PUBLISHER_PREFIX must be set in .env")
 
 
-DEFAULT_CATEGORIES = [
-    (
-        "顧客案件",
-        "顧客に関わる見積、契約、提案、例外対応など",
-        "背景 / 顧客影響 / 判断してほしいこと / 期限 / 関連資料",
-        "顧客影響、契約条件、収益影響、例外条件の妥当性を確認する。重要顧客対応の場合は、短期的な採算だけでなく継続取引への影響とリスク低減策も確認する。",
-    ),
-    (
-        "部内案件",
-        "部内で判断が必要な施策や運用変更",
-        "目的 / 対象範囲 / 選択肢 / 推奨案 / 懸念点",
-        "目的、対象範囲、必要工数、既存業務への影響、代替案を確認する。部内メンバーの負荷や運用定着の見込みが説明されているか確認する。",
-    ),
-    (
-        "課内案件",
-        "課内の業務改善や進め方の判断",
-        "現状 / 課題 / 提案 / 必要な判断 / 希望期限",
-        "現状課題、期待効果、実施範囲、担当、期限を確認する。課内で完結できる判断か、上位者や他部署の合意が必要かも確認する。",
-    ),
-    (
-        "他部署案件",
-        "他部署との調整や合意が必要な案件",
-        "関係部署 / 依頼事項 / 影響範囲 / 期限 / 未解決事項",
-        "関係部署、依頼事項、影響範囲、合意状況、未解決事項を確認する。相手部署の責任範囲、期限、コミュニケーション計画が明確か確認する。",
-    ),
-    (
-        "事務処理",
-        "定型的な承認・確認が必要な事務処理",
-        "処理内容 / 根拠 / 期限 / 添付資料",
-        "処理内容、根拠資料、期限、必要な添付資料、承認条件を確認する。定型処理から外れる例外や不備がある場合は、差し戻しまたは追加確認の必要性を確認する。",
-    ),
-]
-
-
 def label(text: str) -> dict:
     return {"LocalizedLabels": [{"Label": text, "LanguageCode": LANGUAGE_CODE}]}
 
@@ -120,13 +86,6 @@ PARTICIPANT_ROLE_OPTIONS = [
     (100000000, "Applicant"),
     (100000001, "Decider"),
     (100000003, "Contributor"),
-]
-
-DECISION_CARD_STATUS_OPTIONS = [
-    (100000000, "Issued"),
-    (100000001, "Consumed"),
-    (100000002, "Superseded"),
-    (100000003, "Expired"),
 ]
 
 DELEGATION_REQUEST_STATUS_OPTIONS = [
@@ -225,21 +184,6 @@ TABLES = [
         ],
     },
     {
-        "logical": f"{PREFIX}_decisioncard",
-        "display": "判断カード発行",
-        "plural": "判断カード発行",
-        "description": "Adaptive Card の発行・消費・再発行状態",
-        "columns": [
-            {"logical": f"{PREFIX}_cardinstanceid", "type": "String", "display": "カードインスタンスID", "maxLength": 200},
-            {"logical": f"{PREFIX}_actoraadobjectid", "type": "String", "display": "実行者AADオブジェクトID", "maxLength": 100},
-            {"logical": f"{PREFIX}_actorupn", "type": "String", "display": "実行者UPN", "maxLength": 320},
-            {"logical": f"{PREFIX}_status", "type": "Picklist", "display": "状態", "options": DECISION_CARD_STATUS_OPTIONS},
-            {"logical": f"{PREFIX}_issuedat", "type": "DateTime", "display": "発行日時", "format": "DateAndTime"},
-            {"logical": f"{PREFIX}_consumedat", "type": "DateTime", "display": "消費日時", "format": "DateAndTime"},
-            {"logical": f"{PREFIX}_supersededat", "type": "DateTime", "display": "失効日時", "format": "DateAndTime"},
-        ],
-    },
-    {
         "logical": f"{PREFIX}_applicationresource",
         "display": "関連資料",
         "plural": "関連資料",
@@ -289,7 +233,6 @@ LOOKUPS = [
     {"schema": f"{PREFIX}_decision_{PREFIX}_application", "referencing": f"{PREFIX}_decision", "referenced": f"{PREFIX}_application", "lookup_attr": f"{PREFIX}_applicationid", "lookup_display": "申請", "cascade_share": True},
     {"schema": f"{PREFIX}_decision_systemuser_decider", "referencing": f"{PREFIX}_decision", "referenced": "systemuser", "lookup_attr": f"{PREFIX}_deciderid", "lookup_display": "判断者"},
     {"schema": f"{PREFIX}_decision_{PREFIX}_decisionoption", "referencing": f"{PREFIX}_decision", "referenced": f"{PREFIX}_decisionoption", "lookup_attr": f"{PREFIX}_decisionoptionid", "lookup_display": "判断結果"},
-    {"schema": f"{PREFIX}_decisioncard_{PREFIX}_application", "referencing": f"{PREFIX}_decisioncard", "referenced": f"{PREFIX}_application", "lookup_attr": f"{PREFIX}_applicationid", "lookup_display": "申請", "cascade_share": True},
     {"schema": f"{PREFIX}_applicationresource_{PREFIX}_application", "referencing": f"{PREFIX}_applicationresource", "referenced": f"{PREFIX}_application", "lookup_attr": f"{PREFIX}_applicationid", "lookup_display": "申請", "cascade_share": True},
     {"schema": f"{PREFIX}_delegationrequest_{PREFIX}_application", "referencing": f"{PREFIX}_delegationrequest", "referenced": f"{PREFIX}_application", "lookup_attr": f"{PREFIX}_applicationid", "lookup_display": "申請", "required_level": "ApplicationRequired"},
     {"schema": f"{PREFIX}_delegationrequest_systemuser_requesteddecider", "referencing": f"{PREFIX}_delegationrequest", "referenced": "systemuser", "lookup_attr": f"{PREFIX}_requesteddeciderid", "lookup_display": "変更先判断者", "required_level": "ApplicationRequired"},
@@ -302,9 +245,12 @@ LOOKUPS = [
 ]
 
 
-if os.getenv("DECISIONFLOW_APPROVAL_GROUPS") == "1":
+# 2026-12-18: 承認グループ方式だけにした（フラグ DECISIONFLOW_APPROVAL_GROUPS は廃止）。
+try:
     from approval_schema import extend_schema
-    extend_schema(TABLES, LOOKUPS, PREFIX)
+except ImportError:  # imported as scripts.setup_dataverse (tests)
+    from scripts.approval_schema import extend_schema
+extend_schema(TABLES, LOOKUPS, PREFIX)
 
 
 def ensure_publisher() -> str:
@@ -558,170 +504,6 @@ def ensure_solution_membership() -> None:
         print(f"  Added to solution: {logical}")
 
 
-def find_by_name(entity_set_name: str, name: str) -> dict | None:
-    rows = api_get(f"{entity_set_name}?$top=100").get("value", [])
-    for row in rows:
-        if row.get(f"{PREFIX}_name") == name:
-            return row
-    return None
-
-
-def ensure_row(entity_set_name: str, name: str, body: dict) -> str:
-    existing = find_by_name(entity_set_name, name)
-    id_field = f"{entity_set_name[:-1]}id"
-    if existing:
-        for key, value in existing.items():
-            if key.endswith("id"):
-                return value
-        if id_field in existing:
-            return existing[id_field]
-    created_id = api_post(entity_set_name, {f"{PREFIX}_name": name, **body})
-    if not created_id:
-        existing = find_by_name(entity_set_name, name)
-        if existing:
-            for key, value in existing.items():
-                if key.endswith("id"):
-                    return value
-    return created_id or ""
-
-
-def current_user_id() -> str:
-    who = api_get("WhoAmI")
-    return who["UserId"]
-
-
-def create_demo_data() -> None:
-    print("\n=== Step 7: Demo data ===")
-    user_id = current_user_id()
-    systemuser_set = entity_set("systemuser")
-    category_set = entity_set(f"{PREFIX}_category")
-    option_set = entity_set(f"{PREFIX}_decisionoption")
-    application_set = entity_set(f"{PREFIX}_application")
-    participant_set = entity_set(f"{PREFIX}_participant")
-    message_set = entity_set(f"{PREFIX}_message")
-    mention_set = entity_set(f"{PREFIX}_mention")
-    decision_set = entity_set(f"{PREFIX}_decision")
-    resource_set = entity_set(f"{PREFIX}_applicationresource")
-
-    category_ids: dict[str, str] = {}
-    for index, (name, description, template, regulation_text) in enumerate(DEFAULT_CATEGORIES, start=1):
-        existing_category = find_by_name(category_set, name)
-        category_ids[name] = ensure_row(category_set, name, {
-            f"{PREFIX}_description": description,
-            f"{PREFIX}_template": template,
-            f"{PREFIX}_regulationtext": regulation_text,
-            f"{PREFIX}_sortorder": index,
-        })
-        if existing_category and not str(existing_category.get(f"{PREFIX}_regulationtext") or "").strip():
-            api_patch(f"{category_set}({category_ids[name]})", {f"{PREFIX}_regulationtext": regulation_text})
-            print(f"  Category regulation backfilled: {name}")
-        print(f"  Category: {name}")
-
-    decisions = [
-        ("承認", "申請内容を承認する", 1),
-        ("却下", "申請内容を却下する", 2),
-        ("差し戻し", "追加情報や修正を求めて差し戻す", 3),
-    ]
-    decision_option_ids: dict[str, str] = {}
-    for name, description, sort_order in decisions:
-        decision_option_ids[name] = ensure_row(option_set, name, {
-            f"{PREFIX}_description": description,
-            f"{PREFIX}_sortorder": sort_order,
-        })
-        print(f"  Decision option: {name}")
-
-    app_category_nav = navprop_by_lookup_attr(f"{PREFIX}_application", f"{PREFIX}_categoryid")
-    app_decider_nav = navprop_by_lookup_attr(f"{PREFIX}_application", f"{PREFIX}_deciderid")
-    participant_app_nav = navprop_by_lookup_attr(f"{PREFIX}_participant", f"{PREFIX}_applicationid")
-    participant_user_nav = navprop_by_lookup_attr(f"{PREFIX}_participant", f"{PREFIX}_userid")
-    participant_addedby_nav = navprop_by_lookup_attr(f"{PREFIX}_participant", f"{PREFIX}_addedbyid")
-    message_app_nav = navprop_by_lookup_attr(f"{PREFIX}_message", f"{PREFIX}_applicationid")
-    mention_message_nav = navprop_by_lookup_attr(f"{PREFIX}_mention", f"{PREFIX}_messageid")
-    mention_target_nav = navprop_by_lookup_attr(f"{PREFIX}_mention", f"{PREFIX}_targetuserid")
-    decision_app_nav = navprop_by_lookup_attr(f"{PREFIX}_decision", f"{PREFIX}_applicationid")
-    decision_decider_nav = navprop_by_lookup_attr(f"{PREFIX}_decision", f"{PREFIX}_deciderid")
-    decision_option_nav = navprop_by_lookup_attr(f"{PREFIX}_decision", f"{PREFIX}_decisionoptionid")
-    resource_app_nav = navprop_by_lookup_attr(f"{PREFIX}_applicationresource", f"{PREFIX}_applicationid")
-
-    now = datetime.now(UTC)
-    applications = [
-        {
-            "name": "顧客案件: 見積条件の例外承認",
-            "category": "顧客案件",
-            "body": "重要顧客向けの提案で、通常条件から外れる支払条件を提示する必要があります。判断者には、収益影響と顧客関係の観点から承認可否を判断してほしいです。",
-            "stage": 100000001,
-            "due": (now + timedelta(days=5)).date().isoformat(),
-        },
-        {
-            "name": "部内案件: ナレッジ共有会の定例化",
-            "category": "部内案件",
-            "body": "部内の暗黙知を減らすため、月1回のナレッジ共有会を定例化したいです。業務時間の確保と優先度について判断をお願いします。",
-            "stage": 100000001,
-            "due": (now + timedelta(days=10)).date().isoformat(),
-        },
-    ]
-
-    for app in applications:
-        body = {
-            f"{PREFIX}_body": app["body"],
-            f"{PREFIX}_stage": app["stage"],
-            f"{PREFIX}_duedate": app["due"],
-            f"{PREFIX}_submittedat": now.isoformat().replace("+00:00", "Z"),
-            f"{PREFIX}_aiapplicationsummary": "申請の目的、背景、依頼内容を判断者向けに要約します。",
-            f"{PREFIX}_aiconversationsummary": "提出時点では会話履歴はありません。",
-            f"{PREFIX}_aidecisionoptiontext": "承認",
-            f"{PREFIX}_aidecisioncomment": "デモ用のAI判断コメントです。実運用ではAI判断生成フローで更新されます。",
-            f"{PREFIX}_aidecisionbasis": json.dumps({"risks": ["デモデータです。"], "similarCases": []}, ensure_ascii=False),
-            f"{PREFIX}_aidecisionupdatedat": now.isoformat().replace("+00:00", "Z"),
-        }
-        if app_category_nav:
-            body[f"{app_category_nav}@odata.bind"] = f"/{category_set}({category_ids[app['category']]})"
-        if app_decider_nav:
-            body[f"{app_decider_nav}@odata.bind"] = f"/{systemuser_set}({user_id})"
-        app_id = ensure_row(application_set, app["name"], body)
-        print(f"  Application: {app['name']}")
-
-        if participant_app_nav and participant_user_nav:
-            participant_body = {
-                f"{PREFIX}_role": 100000000,
-                f"{PREFIX}_addedat": now.isoformat().replace("+00:00", "Z"),
-                f"{participant_app_nav}@odata.bind": f"/{application_set}({app_id})",
-                f"{participant_user_nav}@odata.bind": f"/{systemuser_set}({user_id})",
-            }
-            if participant_addedby_nav:
-                participant_body[f"{participant_addedby_nav}@odata.bind"] = f"/{systemuser_set}({user_id})"
-            ensure_row(participant_set, f"{app['name']} - 申請者", participant_body)
-
-        if message_app_nav:
-            message_id = ensure_row(message_set, f"{app['name']} - 初期コメント", {
-                f"{PREFIX}_body": "申請を作成しました。関連資料もあわせて確認してください。",
-                f"{PREFIX}_kind": 100000000,
-                f"{message_app_nav}@odata.bind": f"/{application_set}({app_id})",
-            })
-            if mention_message_nav and mention_target_nav:
-                ensure_row(mention_set, f"{app['name']} - 判断者メンション", {
-                    f"{PREFIX}_isread": False,
-                    f"{mention_message_nav}@odata.bind": f"/{message_set}({message_id})",
-                    f"{mention_target_nav}@odata.bind": f"/{systemuser_set}({user_id})",
-                })
-
-        if app["name"].startswith("顧客案件") and decision_app_nav and decision_decider_nav and decision_option_nav:
-            ensure_row(decision_set, f"{app['name']} - 承認判断", {
-                f"{PREFIX}_rationale": "デモ判断です。収益影響は限定的で、顧客関係の維持を優先できると判断しました。",
-                f"{PREFIX}_decidedat": now.isoformat().replace("+00:00", "Z"),
-                f"{decision_app_nav}@odata.bind": f"/{application_set}({app_id})",
-                f"{decision_decider_nav}@odata.bind": f"/{systemuser_set}({user_id})",
-                f"{decision_option_nav}@odata.bind": f"/{option_set}({decision_option_ids['承認']})",
-            })
-
-        if resource_app_nav:
-            ensure_row(resource_set, f"{app['name']} - 関連資料リンク", {
-                f"{PREFIX}_url": "https://example.com/decisionflow/sample-resource",
-                f"{PREFIX}_description": "デモ用の関連資料リンクです。実運用ではSharePointやTeamsのリンクを登録します。",
-                f"{resource_app_nav}@odata.bind": f"/{application_set}({app_id})",
-            })
-
-
 def verify_tables() -> None:
     print("\n=== Step 8: Verification ===")
     for table in TABLES:
@@ -732,11 +514,11 @@ def verify_tables() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Set up DecisionFlow Dataverse metadata and optional demo data.")
+    parser = argparse.ArgumentParser(description="Set up DecisionFlow Dataverse metadata.")
     parser.add_argument(
         "--schema-only",
         action="store_true",
-        help="Create/publish solution metadata without creating any demo records.",
+        help="Kept for compatibility. Demo data was removed on 2026-12-18 (it had no approval group).",
     )
     args = parser.parse_args(argv)
     print("=" * 72)
@@ -752,8 +534,6 @@ def main(argv: list[str] | None = None) -> int:
     create_lookups()
     publish_all()
     ensure_solution_membership()
-    if not args.schema_only:
-        create_demo_data()
     verify_tables()
     print("\nDone.")
     return 0

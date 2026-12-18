@@ -6,9 +6,9 @@ from scripts.migrate_cascade_delete import RELATIONSHIPS, main, needs_update, up
 
 class CascadeDeleteMigrationTests(unittest.TestCase):
     def test_targets_every_child_of_an_application_and_mentions(self):
-        self.assertEqual(len(RELATIONSHIPS), 8)
+        self.assertEqual(len(RELATIONSHIPS), 7)
         self.assertIn("ds_mention_ds_message", RELATIONSHIPS)
-        for child in ("message", "participant", "applicationresource", "decision", "decisioncard",
+        for child in ("message", "participant", "applicationresource", "decision",
                       "delegationrequest", "delegationhistory"):
             self.assertIn(f"ds_{child}_ds_application", RELATIONSHIPS)
         # Replies are self-referential and stay RemoveLink; the plugin handles their unlink.
@@ -71,9 +71,9 @@ class MigrationRunTests(unittest.TestCase):
         self.assertEqual(self.put.call_count, 2)
         self.put.side_effect = self.write
         self.assertEqual(main(["--apply"]), 0)
-        self.assertEqual(self.put.call_count, 9)
+        self.assertEqual(self.put.call_count, 8)
         self.assertEqual(main(["--apply"]), 0)
-        self.assertEqual(self.put.call_count, 9)
+        self.assertEqual(self.put.call_count, 8)
 
     def test_readback_mismatch_stops_immediately(self):
         self.put.side_effect = None
@@ -84,7 +84,7 @@ class MigrationRunTests(unittest.TestCase):
     def test_changed_definition_before_put_blocks_write(self):
         def read(path):
             row = self.rows[path]
-            if self.api.api_get.call_count > 8:
+            if self.api.api_get.call_count > 7:
                 return dict(row, IsCustomizable=False)
             return row
         self.api.api_get.side_effect = read

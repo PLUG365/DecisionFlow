@@ -1,4 +1,7 @@
-"""Opt-in metadata and role definitions. No network access at import time."""
+"""Approval-group metadata and role definitions. No network access at import time.
+
+2026-12-18: the approval-group mode is the only mode (the DECISIONFLOW_APPROVAL_GROUPS flag is gone).
+"""
 
 
 def extend_schema(tables, lookups, prefix):
@@ -35,8 +38,13 @@ def extend_schema(tables, lookups, prefix):
         ("approvalgroup", "systemuser", "deciderid", "既定の判断者"),
         ("approvalgroup", "team", "accessteamid", "アクセスチーム"),
     ]:
-        lookups.append(dict(schema=name(source)+"_"+name(attr), referencing=name(source),
-                            referenced=target, lookup_attr=name(attr), lookup_display=label))
+        lookup = dict(schema=name(source)+"_"+name(attr), referencing=name(source),
+                      referenced=target, lookup_attr=name(attr), lookup_display=label)
+        if source == "category":
+            # 2026-12-18: every category belongs to one group. The plugin enforces it; this
+            # only applies to a newly created column (an existing column keeps its level).
+            lookup["required_level"] = "ApplicationRequired"
+        lookups.append(lookup)
     # Deleting a draft takes its AI decisions along, but nothing else may flow from the
     # application: the applicant owns it and participants share it, and neither reads these.
     lookups.append(dict(schema=name("aidecision")+"_"+name("application"), referencing=name("aidecision"),
@@ -62,6 +70,9 @@ def group_privileges(role, table, original, prefix):
         if role == "ds_Decider":
             rights.update(Create="Basic", Read="Basic", Append="Basic")
         return rights
+    if entity == "category" and role == "ds_Decider":
+        # 2026-12-18: the plugin limits writes to the categories of the decider's own groups.
+        return original
     if entity in ("category", "decisionoption", "approvalgroup", "approvalmember", "commentdelivery"):
         rights = dict.fromkeys(original)
         if entity != "commentdelivery":

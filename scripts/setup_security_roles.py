@@ -22,9 +22,9 @@ if not SOLUTION_NAME or not PREFIX:
 
 TABLE_VERBS = ["Create", "Read", "Write", "Delete", "Append", "AppendTo", "Assign", "Share"]
 
-# ReplacePrivilegesRole / AddPrivilegesRole の1回あたりの上限。
-# 11テーブル×8動詞=88 が上限なので、実際には常に1バッチで収まる。
-PRIVILEGE_BATCH_SIZE = 100
+# ReplacePrivilegesRole / AddPrivilegesRole の1回あたりの件数（このスクリプトが決めた値）。
+# 14テーブル×8動詞=112 が上限なので、実際には常に1バッチで収まる。
+PRIVILEGE_BATCH_SIZE = 128
 
 TABLE_LOGICAL_NAMES = [
     f"{PREFIX}_category",
@@ -34,19 +34,21 @@ TABLE_LOGICAL_NAMES = [
     f"{PREFIX}_mention",
     f"{PREFIX}_participant",
     f"{PREFIX}_decision",
-    f"{PREFIX}_decisioncard",
     f"{PREFIX}_applicationresource",
     f"{PREFIX}_delegationrequest",
     f"{PREFIX}_delegationhistory",
+    f"{PREFIX}_approvalgroup",
+    f"{PREFIX}_approvalmember",
+    f"{PREFIX}_commentdelivery",
+    f"{PREFIX}_aidecision",
 ]
 
-
-GROUP_MODE = os.getenv("DECISIONFLOW_APPROVAL_GROUPS") == "1"
-if GROUP_MODE:
-    from approval_schema import group_privileges
-    TABLE_LOGICAL_NAMES.extend(f"{PREFIX}_{entity}" for entity in (
-        "approvalgroup", "approvalmember", "commentdelivery", "aidecision"
-    ))
+# 2026-12-18: 承認グループ方式だけにした（フラグ DECISIONFLOW_APPROVAL_GROUPS は廃止）。
+# 下の定義を土台に、承認グループ用の深さへ絞ってから付与する。
+try:
+    from approval_schema import group_privileges  # noqa: E402
+except ImportError:  # imported as scripts.setup_security_roles (tests)
+    from scripts.approval_schema import group_privileges  # noqa: E402
 
 
 def table_defaults(**overrides: str | None) -> dict[str, str | None]:
@@ -92,22 +94,17 @@ DELEGATION_HISTORY_READ_ONLY = table_defaults(Read="Global")
 
 DECIDER_CONTEXT_READ = table_defaults(Read="Global", AppendTo="Global")
 
+# 2026-12-18: グループの承認者は、そのグループのカテゴリを作成・編集できる。
+# どのグループのカテゴリかはプラグインが所属で判定する。削除は管理者だけ。
 DECIDER_CATEGORY_REGULATION_WRITE = table_defaults(
+    Create="Basic",
     Read="Global",
     Write="Global",
+    Append="Global",
     AppendTo="Global",
 )
 
 DECIDER_OWNED_WRITE = table_defaults(
-    Create="Basic",
-    Read="Basic",
-    Write="Basic",
-    Append="Basic",
-    AppendTo="Basic",
-    Share="Basic",
-)
-
-DECISION_CARD_ASSIGNED_ACTOR = table_defaults(
     Create="Basic",
     Read="Basic",
     Write="Basic",
@@ -127,7 +124,6 @@ ROLE_DEFINITIONS = [
             f"{PREFIX}_category": MASTER_READ_ONLY,
             f"{PREFIX}_decisionoption": MASTER_READ_ONLY,
             f"{PREFIX}_decision": APPLICANT_READ_OWNED,
-            f"{PREFIX}_decisioncard": APPLICANT_READ_OWNED,
             f"{PREFIX}_mention": MENTION_WRITABLE,
             f"{PREFIX}_delegationrequest": NO_ACCESS,
             f"{PREFIX}_delegationhistory": NO_ACCESS,
@@ -135,7 +131,7 @@ ROLE_DEFINITIONS = [
     },
     {
         "name": "ds_Decider",
-        "description": "DecisionFlow decider role. Deciders can read all decision context and create their own decisions and discussion records.",
+        "description": "DecisionFlow decider role. Deciders read the applications of their approval groups, decide the ones assigned to them, and edit their groups' categories.",
         "table_privileges": {
             "*": DECIDER_CONTEXT_READ,
             f"{PREFIX}_category": DECIDER_CATEGORY_REGULATION_WRITE,
@@ -144,7 +140,6 @@ ROLE_DEFINITIONS = [
             f"{PREFIX}_mention": MENTION_WRITABLE | {"Read": "Global"},
             f"{PREFIX}_participant": table_defaults(Create="Basic", Read="Global", Write="Basic", Delete="Basic", Append="Basic", AppendTo="Global", Share="Basic"),
             f"{PREFIX}_decision": DECIDER_OWNED_WRITE | {"Read": "Global"},
-            f"{PREFIX}_decisioncard": DECISION_CARD_ASSIGNED_ACTOR,
             f"{PREFIX}_delegationrequest": DELEGATION_REQUEST_CREATE_ONLY,
             f"{PREFIX}_delegationhistory": DELEGATION_HISTORY_READ_ONLY,
         },
@@ -168,7 +163,7 @@ def privileges_for_table(role_def: dict[str, Any], table_logical_name: str) -> d
     table_privileges = role_def.get("table_privileges", {})
     values = dict(table_privileges.get("*", table_defaults()))
     values.update(table_privileges.get(table_logical_name, {}))
-    return group_privileges(role_def['name'], table_logical_name, values, PREFIX) if GROUP_MODE else values
+    return group_privileges(role_def['name'], table_logical_name, values, PREFIX)
 
 
 def get_root_business_unit() -> str:
@@ -271,7 +266,7 @@ def build_role_privileges(
     privilege_map: dict[str, dict[str, str]],
 ) -> list[dict[str, str]]:
     """
-    ロールは **DecisionFlow の11テーブル分だけ**を持つ。基盤権限は取り込まない。
+    ロールは **DecisionFlow の14テーブル分だけ**を持つ。基盤権限は取り込まない。
 
     以前はこの環境の `Basic User` を丸ごとコピーして土台にしていた。そのせいでロールが
     1634件に膨れ、**移送元のベースラインを他テナントへ持ち込む**状態になっていた。
@@ -316,7 +311,7 @@ def set_role_privileges(role_id: str, role_def: dict[str, Any], privileges: list
     """
     先頭バッチだけ `ReplacePrivilegesRole`、以降は `AddPrivilegesRole`。
     **1バッチに収まる限り、途中失敗で「一部だけ入ったロール」は生じない。**
-    ベースラインを取り込まなくなったので11テーブル分だけになり、収まる前提。
+    ベースラインを取り込まなくなったので14テーブル分だけになり、収まる前提。
     収まらなくなったらテストが落ちる（`tests/test_security_roles.py`）。
     """
     if not privileges:
