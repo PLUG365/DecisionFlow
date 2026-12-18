@@ -2,6 +2,20 @@
 
 > 最終更新: 2026-12-18
 
+## 2026-12-18 旧アクセス・担当変更フロー3本の撤去
+
+Status: Applied 2026-12-18
+
+### 背景（旧フロー3本撤去）
+
+承認グループ専用化に伴い、グループなしの旧申請だけが使っていた Power Automate フロー 3 本（`Participant_OnCreated_GrantAccess`、`Participant_PreDelete_RevokeAccess`、`Application_DelegationRequest_OnCreated`）が不要になった。関係者共有と解除・担当変更の検証は同期 C# プラグイン `DecisionFlow.Approval` が担うため、移送後のフロー有効化・Run only users 設定の手数を減らす目的でソリューションおよびコードベースから撤去した（計 10 本 → 7 本、アプリから直接呼ぶ Run only users 対象は 3 本 → 2 本）。
+
+### 対象（旧フロー3本撤去）
+
+- フロー撤去: `Participant_OnCreated_GrantAccess` / `Participant_PreDelete_RevokeAccess` / `Application_DelegationRequest_OnCreated`
+- デプロイスクリプト・単体テスト削除: `scripts/deploy_access_flows.py` / `scripts/deploy_delegation_flow.py` / `tests/test_access_flows.py` / `tests/test_delegation_flow.py`
+- アプリ側: `DataverseService.requestApplicationDelegation`・`deleteParticipant` から旧フロー呼び出し分岐を削除、`power.config.json` / `src/generated/` から `Participant_PreDelete_RevokeAccess` 参照を削除
+
 ## 2026-12-18 承認グループ方式だけにする（旧データの削除、カテゴリをグループごとに）
 
 ### 背景（グループ方式だけ）

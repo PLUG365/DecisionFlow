@@ -13,7 +13,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT))
 
-import deploy_access_flows as access
 import deploy_notification_flows as notice
 from approval_schema import group_privileges
 
@@ -55,14 +54,6 @@ class AdminScopeTest(unittest.TestCase):
 
 
 class GroupModeFlowTest(unittest.TestCase):
-    def test_participant_grant_runs_only_for_legacy_applications(self):
-        flow = actions(access.build_grant_flow_clientdata())
-        guard = flow["If_legacy_application"]
-        self.assertIn("_ds_approvalgroupid_value", json.dumps(guard["expression"]))
-        self.assertIn("Get_application", guard["runAfter"])
-        self.assertIn("Grant_application_access", guard["actions"])
-        self.assertNotIn("Grant_application_access", flow)
-
     def test_decision_grants_run_only_for_legacy_applications(self):
         flow = actions(notice.build_decision_created_clientdata(REFS))
         guard = flow["If_legacy_application_grants"]

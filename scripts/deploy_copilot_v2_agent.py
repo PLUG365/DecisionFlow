@@ -70,7 +70,14 @@ def build_bot_configuration(
     config.setdefault("$kind", "BotConfiguration")
     config.setdefault(
         "channels",
-        [{"$kind": "ChannelDefinition", "id": "MsTeams", "channelId": "MsTeams"}],
+        [
+            {"$kind": "ChannelDefinition", "id": "MsTeams", "channelId": "MsTeams"},
+            {
+                "$kind": "ChannelDefinition",
+                "id": "Microsoft365Copilot",
+                "channelId": "Microsoft365Copilot",
+            },
+        ],
     )
     config["recognizer"] = {"$kind": "CLICopilotRecognizer"}
 

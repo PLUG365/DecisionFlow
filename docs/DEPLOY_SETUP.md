@@ -183,10 +183,8 @@ py scripts/register_ai_prompts.py
 > **既存環境の更新には下記の一括手順を使わないでください。** 通知スクリプトは同名フローを削除して作り直すため、既存のフロー ID や実行履歴を維持できません。既存環境では対象の定義・接続参照を読み戻し、差分をレビューしてから対象だけを更新します。更新後に有効状態・接続主体・送信先を確認します。
 
 ```powershell
-py scripts/deploy_access_flows.py
 py scripts/deploy_notification_flows.py
 py scripts/deploy_ai_decision.py
-py scripts/deploy_delegation_flow.py --activate
 py scripts/deploy_resource_description_flow.py
 ```
 
@@ -198,13 +196,12 @@ py scripts/deploy_resource_description_flow.py
 
 補足:
 
-- `deploy_access_flows.py` は関係者追加・削除時の Dataverse 共有制御フローを作成します
+- 承認グループ専用化（2026-12-18）により、旧アクセス制御・担当変更フロー（`Participant_OnCreated_GrantAccess` / `Participant_PreDelete_RevokeAccess` / `Application_DelegationRequest_OnCreated`）は同期 C# プラグイン `DecisionFlow.Approval` に統合し撤去した
 - `deploy_notification_flows.py` は申請提出、判断確定、コメント、メンション、停滞リマインドの通知を作成します。グループ設定を省略すると従来のメンション通知が生成され、コメント本文の非掲載や受信者の再判定が働きません。
 - `deploy_ai_decision.py` は AI Builder プロンプト連携フローを作成します
 - 提出前の規程確認は保存しません。承認グループ向けの参考判断は [AI 判断の設計](AI_DECISION_GROUP_ONLY.md) に従い、申請本体とは別の `ds_aidecision` に保存します。
 - `deploy_notification_flows.py` の各通知フローはバックグラウンド実行のため、Code Apps 側の `add-flow` は不要です
-- `deploy_access_flows.py` の Revoke フローと `deploy_ai_decision.py` の AI 判断フローは、後続の Code Apps 手順で `npx power-apps add-flow` が必要です
-- `deploy_delegation_flow.py` は担当変更要求フロー `Application_DelegationRequest_OnCreated` を作成します。**`--activate` を付けないと下書きのまま残ります**
+- `deploy_ai_decision.py` と `deploy_resource_description_flow.py` のフローは、後続の Code Apps 手順で `npx power-apps add-flow` が必要です
 
 ## 9. Code Apps を対象環境へ初回デプロイする
 
@@ -236,6 +233,7 @@ pac code init -env {ENVIRONMENT_ID} -s {SOLUTION_NAME}
 - `ds_approvalmember`
 - `ds_aidecision`（AI判断。承認グループ専用。2026-12-16 追加）
 - `systemuser`
+- `environmentvariabledefinition` / `environmentvariablevalue`（`ds_DecisionFlowAppBaseUrl` の状態確認・自動設定用。2026-12-18 追加）
 
 追加コマンドの例:
 
@@ -254,12 +252,10 @@ node scripts/patch-pac-cli.cjs
 Code Apps から呼び出すフローを追加します。**`add-data-source` ではなく `add-flow` を使います。**
 `add-flow` は OpenAPI 定義の取得・型付きサービスの生成・接続参照の登録までを一括で行います。
 
-- `py scripts/deploy_access_flows.py` 実行結果に出た `Participant_PreDelete_RevokeAccess` の `workflowid`
 - `py scripts/deploy_ai_decision.py` 実行結果に出た `Application_GenerateAiDecision` の `workflowid`
 - `py scripts/deploy_resource_description_flow.py` 実行結果に出た `ApplicationResource_DescribeLink` の `workflowid`
 
 ```powershell
-npx power-apps add-flow --flow-id {Participant_PreDelete_RevokeAccess の workflowid} --non-interactive
 npx power-apps add-flow --flow-id {Application_GenerateAiDecision の workflowid} --non-interactive
 npx power-apps add-flow --flow-id {ApplicationResource_DescribeLink の workflowid} --non-interactive
 ```
@@ -300,7 +296,6 @@ npx power-apps add-flow --flow-id {ApplicationResource_DescribeLink の workflow
 
 | フロー | 呼び出し元 | 「実行専用ユーザーが提供」にする接続 |
 | --- | --- | --- |
-| `Participant_PreDelete_RevokeAccess` | Code Apps | なし |
 | `Application_GenerateAiDecision` | Code Apps | なし |
 | `ApplicationResource_DescribeLink` | Code Apps | SharePoint |
 

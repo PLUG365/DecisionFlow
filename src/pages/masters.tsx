@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
+  useAppBaseUrlStatus,
   useCategories,
   useCreateCategory,
   useCurrentSystemUser,
@@ -51,6 +52,7 @@ type MasterRow = Record<string, unknown> & { id: string };
 export default function MastersPage() {
   const toast = useNotification();
   const { data: isAdmin, isLoading: isAdminLoading } = useIsAdmin();
+  const { data: appBaseUrlStatus } = useAppBaseUrlStatus(!!isAdmin);
   const { systemUserId } = useCurrentSystemUser();
   const { data: categories = [] } = useCategories();
   const { data: decisionOptions = [] } = useDecisionOptions();
@@ -100,10 +102,11 @@ export default function MastersPage() {
               approvalGroups,
               categories,
               aiProbe: { state: "idle" },
+              appBaseUrl: appBaseUrlStatus,
             }),
           )
         : 0,
-    [isAdmin, decisionOptions, approvalGroups, categories],
+    [isAdmin, decisionOptions, approvalGroups, categories, appBaseUrlStatus],
   );
 
   const categoryItems: CategoryItem[] = useMemo(() => {
@@ -379,6 +382,7 @@ export default function MastersPage() {
                 decisionOptions={decisionOptions}
                 approvalGroups={approvalGroups}
                 categories={categories}
+                appBaseUrl={appBaseUrlStatus}
               />
             </TabsContent>
           )}

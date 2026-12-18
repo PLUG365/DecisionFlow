@@ -18,6 +18,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { DataverseService } from "@/services/dataverse-service";
+import { useUpsertAppBaseUrl } from "@/hooks/use-decisionflow";
+import type { AppBaseUrlStatus } from "@/lib/app-base-url";
 import {
   evaluateSetupChecks,
   type AiProbeState,
@@ -35,6 +37,7 @@ type Props = {
   decisionOptions: readonly DecisionOption[];
   approvalGroups: readonly ApprovalGroup[];
   categories: readonly Category[];
+  appBaseUrl?: AppBaseUrlStatus;
 };
 
 const statusMeta: Record<
@@ -77,8 +80,11 @@ export function SetupCheckPanel({
   decisionOptions,
   approvalGroups,
   categories,
+  appBaseUrl,
 }: Props) {
   const [aiProbe, setAiProbe] = useState<AiProbeState>({ state: "idle" });
+  const [urlSaveError, setUrlSaveError] = useState<string | null>(null);
+  const upsertAppBaseUrl = useUpsertAppBaseUrl();
 
   const items = evaluateSetupChecks({
     isAdmin,
@@ -86,7 +92,27 @@ export function SetupCheckPanel({
     approvalGroups,
     categories,
     aiProbe,
+    appBaseUrl,
   });
+
+  const canUpsertAppUrl =
+    !!appBaseUrl?.expectedUrl &&
+    (appBaseUrl.state === "missing" || appBaseUrl.state === "mismatch");
+
+  const handleUpsertAppUrl = async () => {
+    if (!appBaseUrl?.expectedUrl) return;
+    setUrlSaveError(null);
+    try {
+      await upsertAppBaseUrl.mutateAsync(appBaseUrl.expectedUrl);
+    } catch (error) {
+      setUrlSaveError(
+        getOperationErrorMessage(
+          error,
+          "環境変数の保存に失敗しました。権限を確認してください。",
+        ),
+      );
+    }
+  };
 
   const handleProbeAi = async () => {
     setAiProbe({ state: "running" });
@@ -165,6 +191,38 @@ export function SetupCheckPanel({
                   <p className="text-xs text-muted-foreground rounded-md bg-muted/40 p-2.5 ml-6">
                     {item.actionHint}
                   </p>
+                )}
+                {item.id === "app-base-url" && canUpsertAppUrl && (
+                  <div className="ml-6 space-y-2 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleUpsertAppUrl}
+                      disabled={upsertAppBaseUrl.isPending}
+                    >
+                      {upsertAppBaseUrl.isPending
+                        ? "アプリ URL を保存中..."
+                        : appBaseUrl?.state === "missing"
+                          ? "この環境のURLを登録"
+                          : "現在のURLに更新"}
+                    </Button>
+                    {urlSaveError && (
+                      <div className="space-y-1 rounded-md border border-destructive/30 bg-destructive/5 p-2.5 text-xs text-destructive">
+                        <p>{urlSaveError}</p>
+                        {appBaseUrl?.expectedUrl && (
+                          <p className="text-foreground">
+                            手動で設定する場合は、Power Apps のソリューションから{" "}
+                            <code>ds_DecisionFlowAppBaseUrl</code>{" "}
+                            に次の URL を保存してください:{" "}
+                            <code className="break-all rounded bg-muted px-1 py-0.5">
+                              {appBaseUrl.expectedUrl}
+                            </code>
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
               </li>
             );

@@ -1,4 +1,8 @@
 import { activeGroups, eligiblePatterns } from "@/lib/approval-groups";
+import {
+  APP_BASE_URL_ENV_VAR_NAME,
+  type AppBaseUrlStatus,
+} from "@/lib/app-base-url";
 import { FIXED_DECISION_OPTION_NAMES } from "@/lib/decision-options";
 import type {
   ApprovalGroup,
@@ -28,6 +32,7 @@ export function evaluateSetupChecks(input: {
   approvalGroups: readonly ApprovalGroup[];
   categories: readonly Category[];
   aiProbe: AiProbeState;
+  appBaseUrl?: AppBaseUrlStatus;
 }): SetupCheckItem[] {
   const items: SetupCheckItem[] = [];
 
@@ -122,7 +127,61 @@ export function evaluateSetupChecks(input: {
           },
   );
 
-  // 5. AI 呼び出し確認
+  // 5. アプリ URL 環境変数（ds_DecisionFlowAppBaseUrl）
+  if (!input.appBaseUrl) {
+    items.push({
+      id: "app-base-url",
+      title: `アプリ URL（${APP_BASE_URL_ENV_VAR_NAME}）`,
+      status: "manual",
+      summary: "確認中です…",
+    });
+  } else if (input.appBaseUrl.state === "ok") {
+    items.push({
+      id: "app-base-url",
+      title: `アプリ URL（${APP_BASE_URL_ENV_VAR_NAME}）`,
+      status: "ok",
+      summary: `設定済み: ${input.appBaseUrl.configuredUrl}`,
+    });
+  } else if (input.appBaseUrl.state === "missing") {
+    items.push({
+      id: "app-base-url",
+      title: `アプリ URL（${APP_BASE_URL_ENV_VAR_NAME}）`,
+      status: "warning",
+      summary: input.appBaseUrl.expectedUrl
+        ? `未設定です（この環境の URL: ${input.appBaseUrl.expectedUrl}）。`
+        : "未設定です（Power Apps 上で開くと現在環境の URL を自動検出します）。",
+      actionHint:
+        "「この環境のURLを登録」ボタンで環境変数へ保存できます（システム管理者等の書込権限が無い場合は、Power Apps のソリューション画面から手動設定してください）。",
+    });
+  } else if (input.appBaseUrl.state === "mismatch") {
+    items.push({
+      id: "app-base-url",
+      title: `アプリ URL（${APP_BASE_URL_ENV_VAR_NAME}）`,
+      status: "warning",
+      summary: `設定値が実行中のアプリ URL と異なります（現在値: ${input.appBaseUrl.configuredUrl} / 実行中: ${input.appBaseUrl.expectedUrl}）。`,
+      actionHint:
+        "別環境から値を引き継いだ場合などは、「現在のURLに更新」ボタンで上書きしてください。",
+    });
+  } else if (input.appBaseUrl.state === "definition-missing") {
+    items.push({
+      id: "app-base-url",
+      title: `アプリ URL（${APP_BASE_URL_ENV_VAR_NAME}）`,
+      status: "error",
+      summary: `環境変数定義 ${APP_BASE_URL_ENV_VAR_NAME} が見つかりません。`,
+      actionHint:
+        "ソリューション構成が不足しています。DecisionSupport ソリューションを再インポートしてください。",
+    });
+  } else {
+    items.push({
+      id: "app-base-url",
+      title: `アプリ URL（${APP_BASE_URL_ENV_VAR_NAME}）`,
+      status: "warning",
+      summary: `確認に失敗しました: ${input.appBaseUrl.message}`,
+      actionHint: `Power Apps のソリューション画面から ${APP_BASE_URL_ENV_VAR_NAME} の設定を確認してください。`,
+    });
+  }
+
+  // 6. AI 呼び出し確認
   if (input.aiProbe.state === "ok") {
     const sec = (input.aiProbe.elapsedMs / 1000).toFixed(1);
     items.push({
@@ -161,15 +220,15 @@ export function evaluateSetupChecks(input: {
     });
   }
 
-  // 6. 移送後の手動設定（環境変数・新エージェント）
+  // 7. 移送後の手動設定（フロー・新エージェント）
   items.push({
     id: "manual-post-import",
-    title: "環境変数・新エージェント（移送後の手動確認）",
+    title: "実行専用ユーザー・新エージェント（移送後の手動確認）",
     status: "manual",
     summary:
-      "環境変数 ds_DecisionFlowAppBaseUrl と、新エージェント（DecisionFlow アシスタント）の公開は環境ごとに確認します。",
+      "アプリから呼ぶフロー 2 本（Application_GenerateAiDecision / ApplicationResource_DescribeLink）の実行専用ユーザーと、新エージェント（DecisionFlow アシスタント）の公開は各管理画面で確認します。",
     actionHint:
-      "通知メールのリンク用に ds_DecisionFlowAppBaseUrl へこの環境のアプリ URL を設定してください。Copilot Studio で DecisionFlow アシスタントへ本人接続の Dataverse MCP（読み取り専用）を追加して公開すると Teams / M365 Copilot から利用できます（未公開でもアプリ本体は動作します）。",
+      "ソリューション内の全 7 フローが有効であることを確認してください（Entra セキュリティグループを Dataverse グループチームに紐付けると、承認グループ追加ごとのロール再付与は不要です）。詳細はヘルプ画面の「別環境へ導入した後の設定手順」を参照してください。",
   });
 
   return items;

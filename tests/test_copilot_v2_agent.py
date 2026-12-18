@@ -12,6 +12,8 @@ class TestCopilotV2Agent(unittest.TestCase):
         instructions, greeting, starters = load_agent_assets()
         self.assertIn("読み取り専用", instructions)
         self.assertIn("ds_application", instructions)
+        self.assertIn("ds_DecisionFlowAppBaseUrl", instructions)
+        self.assertIn("?deepLink=%2Fapplications%2F", instructions)
         self.assertTrue(greeting)
         self.assertGreaterEqual(len(starters), 3)
 
