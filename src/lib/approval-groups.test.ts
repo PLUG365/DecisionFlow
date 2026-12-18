@@ -1,5 +1,15 @@
 import { expect, it } from "vitest"
-import { activeGroups, buildGroups, eligiblePatterns, validateRoute } from "./approval-groups"
+import {
+  activeGroups,
+  buildGroups,
+  canEditGroupCategories,
+  defaultMasterGroupId,
+  eligiblePatterns,
+  formatApprovalGroupLabel,
+  memberApprovalGroups,
+  selectableDashboardGroups,
+  validateRoute,
+} from "./approval-groups"
 const groups = buildGroups([
   { ds_approvalgroupid:"a", ds_name:"営業", _ds_deciderid_value:"x", statecode:0 },
   { ds_approvalgroupid:"b", ds_name:"開発", _ds_deciderid_value:"y", statecode:0 },
@@ -30,4 +40,23 @@ it("グループをまたぐ担当・規程と消失した受付先を拒否",()
   expect(validateRoute(groups,categories,"d","y","1")).toBeTruthy()
   expect(validateRoute(groups,categories,"a","y","1","y")).toBeTruthy()
   expect(validateRoute(groups,categories,"a","y","1","x")).toBe("")
+})
+it("カテゴリの編集可否は所属承認者と管理者のみ許可する",()=>{
+  expect(canEditGroupCategories(groups[0], "x", false)).toBe(true)
+  expect(canEditGroupCategories(groups[0], "Y", false)).toBe(true)
+  expect(canEditGroupCategories(groups[1], "x", false)).toBe(false)
+  expect(canEditGroupCategories(groups[1], "other", true)).toBe(true)
+  expect(canEditGroupCategories(undefined, "x", true)).toBe(false)
+})
+it("ダッシュボードの対象グループは管理者は全件、一般は所属と閲覧中申請のグループに絞る",()=>{
+  expect(memberApprovalGroups(groups, "x").map(g => g.ds_approvalgroupid)).toEqual(["a"])
+  expect(selectableDashboardGroups(groups, [], "x", false).map(g => g.ds_approvalgroupid)).toEqual(["a"])
+  expect(selectableDashboardGroups(groups, [{ _ds_approvalgroupid_value: "b" }], "x", false).map(g => g.ds_approvalgroupid)).toEqual(["a", "b"])
+  expect(selectableDashboardGroups(groups, [], "other", true).map(g => g.ds_approvalgroupid)).toEqual(["a", "b", "c"])
+})
+it("マスタ画面の初期グループは編集可能なグループを優先し、ラベルは受付停止中を併記する",()=>{
+  expect(defaultMasterGroupId(groups, "y", false)).toBe("a")
+  expect(defaultMasterGroupId(groups, "z", false)).toBe("c")
+  expect(formatApprovalGroupLabel(groups[0])).toBe("営業")
+  expect(formatApprovalGroupLabel(groups[2])).toBe("旧組織（受付停止中）")
 })

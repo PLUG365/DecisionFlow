@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useDecisionFlowData } from "@/hooks/use-decisionflow";
+import { formatApprovalGroupLabel } from "@/lib/approval-groups";
 import {
   searchDecisionFlow,
   type CrossSearchResultKind,
@@ -25,6 +26,16 @@ export default function SearchPage() {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const { data } = useDecisionFlowData();
+  const groupMap = useMemo(
+    () =>
+      new Map(
+        (data?.approvalGroups ?? []).map((group) => [
+          group.ds_approvalgroupid,
+          formatApprovalGroupLabel(group),
+        ]),
+      ),
+    [data?.approvalGroups],
+  );
   const results = useMemo(
     () =>
       searchDecisionFlow({
@@ -98,6 +109,15 @@ export default function SearchPage() {
                         <Icon aria-hidden="true" />
                         {meta.label}
                       </Badge>
+                      {result.approvalGroupId &&
+                        groupMap.get(result.approvalGroupId) && (
+                          <Badge
+                            variant="outline"
+                            className="border-primary/40 text-primary"
+                          >
+                            {groupMap.get(result.approvalGroupId)}
+                          </Badge>
+                        )}
                       <span className="text-sm text-muted-foreground">
                         {result.applicationTitle}
                       </span>

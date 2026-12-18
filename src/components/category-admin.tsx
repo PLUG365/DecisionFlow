@@ -36,6 +36,7 @@ interface CategoryAdminProps {
   items: CategoryItem[];
   title: string;
   description: string;
+  targetGroupLabel?: string;
   canEdit: boolean;
   onSave?: (id: string, draft: CategoryDraft) => void;
   onAdd?: (draft: CategoryDraft) => void;
@@ -155,6 +156,7 @@ export function CategoryAdmin({
   items,
   title,
   description,
+  targetGroupLabel,
   canEdit,
   onSave,
   onAdd,
@@ -224,7 +226,12 @@ export function CategoryAdmin({
       <CardContent className="space-y-4">
         {adding && (
           <div className="rounded-xl border border-primary/40 bg-muted/30 p-4 space-y-4">
-            <h3 className="text-sm font-semibold">新しいカテゴリを追加</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">新しいカテゴリを追加</h3>
+              {targetGroupLabel && (
+                <Badge variant="secondary">{targetGroupLabel}</Badge>
+              )}
+            </div>
             <CategoryFormFields
               idPrefix="cat-new"
               draft={newDraft}

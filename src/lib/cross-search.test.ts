@@ -76,4 +76,17 @@ describe("searchDecisionFlow", () => {
     expect(searchDecisionFlow({ ...data, query: " " })).toEqual([]);
     expect(searchDecisionFlow({ ...data, query: "存在しない語" })).toEqual([]);
   });
+
+  it("propagates approvalGroupId from parent application to all result kinds", () => {
+    const groupedData = {
+      ...data,
+      applications: [
+        { ...data.applications[0], _ds_approvalgroupid_value: "group-a" },
+      ],
+    };
+    expect(searchDecisionFlow({ ...groupedData, query: "顧客情報" })[0].approvalGroupId).toBe("group-a");
+    expect(searchDecisionFlow({ ...groupedData, query: "追加費用" })[0].approvalGroupId).toBe("group-a");
+    expect(searchDecisionFlow({ ...groupedData, query: "リージョン" })[0].approvalGroupId).toBe("group-a");
+    expect(searchDecisionFlow({ ...groupedData, query: "製品仕様書" })[0].approvalGroupId).toBe("group-a");
+  });
 });
