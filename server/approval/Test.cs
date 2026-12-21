@@ -80,6 +80,42 @@ internal static class Test
         Reject(() => done.Edit(Policy.Decided, new[] { "ds_body" }));
         Reject(() => done.Edit(Policy.Submitted, new[] { "ds_stage" }));
         Reject(() => done.Edit(Policy.Decided, new[] { "ds_deciderid" }));
+        DenialMessage();
+    }
+
+    // 2026-12-21: a denial names the failing check and the request shape, keeping the old prefix.
+    private static void DenialMessage()
+    {
+        try { Policy.Require(false); Check(false); }
+        catch (InvalidPluginExecutionException e) {
+            Check(e.Message.StartsWith(Policy.Denied, StringComparison.Ordinal));
+            Check(e.Message.Contains("[DenialMessage:"));
+        }
+        var target = new Entity("ds_approvalgroup");
+        target["ds_name"] = "x";
+        target["ds_accesslock"] = "y";
+        var context = new FakeContext {
+            MessageName = "Associate", PrimaryEntityName = "ds_approvalgroup", Stage = 20, Depth = 2,
+            IsInTransaction = true, Mode = 0, SharedVariables = new ParameterCollection(),
+        };
+        context.InputParameters["Target"] = target;
+        try { new Approval().Execute(new Provider(context)); Check(false); }
+        catch (InvalidPluginExecutionException e) {
+            Check(e.Message.StartsWith(Policy.Denied + " [.ctor:", StringComparison.Ordinal));
+            Check(e.Message.EndsWith("] Associate ds_approvalgroup stage=20 depth=2 caller=initiator keys=ds_accesslock,ds_name", StringComparison.Ordinal));
+        }
+    }
+    private sealed class Provider : IServiceProvider, IOrganizationServiceFactory
+    {
+        readonly IPluginExecutionContext context;
+        internal Provider(IPluginExecutionContext context) { this.context = context; }
+        public object GetService(Type type)
+        {
+            if (type == typeof(IPluginExecutionContext)) return context;
+            if (type == typeof(IOrganizationServiceFactory)) return this;
+            return null;
+        }
+        public IOrganizationService CreateOrganizationService(Guid? userId) { return null; }
     }
 
     // Exercises Operation against an in-memory service. It models rows, sharing and

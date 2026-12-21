@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Microsoft.Crm.Sdk.Messages;
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Messages;
@@ -27,9 +28,12 @@ namespace DecisionFlow
 
         internal bool DeleteResource(bool own) { return Read && own; }
 
-        internal static void Require(bool ok)
+        internal const string Denied = "The action is not allowed for this application.";
+        // The caller's line is added so a denial reported from another environment names the
+        // check that failed (the trace log keeps no frames of this assembly). Logic is unchanged.
+        internal static void Require(bool ok, [CallerMemberName] string member = "", [CallerLineNumber] int line = 0)
         {
-            if (!ok) throw new InvalidPluginExecutionException("The action is not allowed for this application.");
+            if (!ok) throw new InvalidPluginExecutionException(Denied + " [" + member + ":" + line + "]");
         }
 
         internal static readonly string[] Fields = {
@@ -68,7 +72,20 @@ namespace DecisionFlow
             var factory = (IOrganizationServiceFactory)provider.GetService(typeof(IOrganizationServiceFactory));
             Policy.Require(context.IsInTransaction && context.Mode == 0 &&
                            (context.Stage == 20 || context.Stage == 40));
-            new Operation(context, factory.CreateOrganizationService(null)).Execute();
+            try {
+                new Operation(context, factory.CreateOrganizationService(null)).Execute();
+            } catch (InvalidPluginExecutionException e) {
+                if (!e.Message.StartsWith(Policy.Denied, StringComparison.Ordinal)) throw;
+                // Same denial, plus where it happened. Column names only; no values or ids.
+                object target;
+                var keys = context.InputParameters.TryGetValue("Target", out target) && target is Entity
+                    ? string.Join(",", ((Entity)target).Attributes.Keys.OrderBy(k => k, StringComparer.Ordinal))
+                    : "";
+                throw new InvalidPluginExecutionException(e.Message + " " + context.MessageName + " " +
+                    context.PrimaryEntityName + " stage=" + context.Stage + " depth=" + context.Depth +
+                    " caller=" + (context.UserId == context.InitiatingUserId ? "initiator" : "other") +
+                    " keys=" + keys);
+            }
         }
     }
 
