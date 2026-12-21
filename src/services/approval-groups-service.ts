@@ -1,15 +1,17 @@
 import { getClient } from "@microsoft/power-apps/data"
 import { dataSourcesInfo } from "../../.power/schemas/appschemas/dataSourcesInfo"
 import { buildGroups, type GroupRow, type MemberRow } from "@/lib/approval-groups"
+import { readAllPages } from "./paging"
 
 const client = getClient(dataSourcesInfo)
 const groups = "ds_approvalgroups"
 const members = "ds_approvalmembers"
 
 // A partial page would silently drop approvers, so anything but a complete read fails.
+// (Until 2026-12-21 this checked a `nextLink` the SDK never returns; it returns skipToken.)
 async function read<T>(table: string, filter?: string) {
-  const result = await client.retrieveMultipleRecordsAsync<T>(table, filter ? { filter } : {})
-  if (!result.success || !result.data || ("nextLink" in result && result.nextLink)) throw new Error("承認グループを全件取得できませんでした。")
+  const result = await readAllPages<T>((options) => client.retrieveMultipleRecordsAsync<T>(table, options), filter ? { filter } : {})
+  if (!result.success || !result.data) throw new Error("承認グループを全件取得できませんでした。")
   return result.data
 }
 

@@ -66,6 +66,20 @@ describe("evaluateSetupChecks", () => {
     expect(items.find((i) => i.id === "ai-probe")?.actionHint).toContain("実行専用ユーザー");
   });
 
+  it("warns about non-standard decision options, which the approval plugin refuses", () => {
+    const items = evaluateSetupChecks({
+      isAdmin: true,
+      decisionOptions: [...fullOptions, { ds_decisionoptionid: "4", ds_name: "保留" }],
+      approvalGroups: [activeGroup],
+      categories: [groupCategory],
+      aiProbe: { state: "idle" },
+    });
+    const item = items.find((i) => i.id === "decision-options");
+    expect(item?.status).toBe("warning");
+    expect(item?.summary).toContain("保留");
+    expect(item?.actionHint).toContain("判断できません");
+  });
+
   it("warns when an active group has no categories or appBaseUrl is missing/mismatched", () => {
     const items = evaluateSetupChecks({
       isAdmin: true,

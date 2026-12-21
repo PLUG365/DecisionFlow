@@ -160,11 +160,58 @@ namespace DecisionFlow
                     Policy.Require(Choice(change, key) == 0);
                 } else if (create && key == "statuscode") {
                     Policy.Require(Choice(change, key) == 1);
+                } else if (!ClientWritable(key)) {
+                    continue;
                 } else {
                     keys.Add(key);
                 }
             }
             return keys.ToArray();
+        }
+
+        // 2026-12-21 decision: the stage after a decision follows the option's name, so only the
+        // three standard names (src/lib/decision-options.ts) may be decided with. Any other name
+        // is refused instead of silently becoming final. Surrounding spaces are ignored.
+        const string SendBack = "差し戻し";
+        static readonly string[] Outcomes = { "承認", "却下", SendBack };
+        static string Outcome(Entity option)
+        {
+            var name = (option.GetAttributeValue<string>("ds_name") ?? "").Trim();
+            return Outcomes.Contains(name) ? name : null;
+        }
+
+        // 2026-12-21: environments stamp columns into Target that DevTest never showed (first
+        // createdonbehalfby). A column the client cannot write for this message cannot carry a
+        // client's choice, so it is ignored. Only unfamiliar platform columns are looked up:
+        // ds_ columns and the ownership, state and time zone columns keep their explicit rules.
+        // Metadata that cannot be read denies (the lookup throws, or the answer is missing).
+        static readonly string[] Governed = {
+            "ownerid", "owneridtype", "owninguser", "owningteam", "owningbusinessunit",
+            "statecode", "statuscode", Zone
+        };
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> Writable =
+            new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+        bool ClientWritable(string key)
+        {
+            if (key.StartsWith("ds_", StringComparison.Ordinal) || Governed.Contains(key)) return true;
+            string cacheKey = c.OrganizationId.ToString("N") + "|" + table + "|" + key + "|" + (create ? "create" : "update");
+            bool writable;
+            if (Writable.TryGetValue(cacheKey, out writable)) return writable;
+            Microsoft.Xrm.Sdk.Metadata.AttributeMetadata attribute = null;
+            try {
+                attribute = ((RetrieveAttributeResponse)db.Execute(new RetrieveAttributeRequest {
+                    EntityLogicalName = table, LogicalName = key, RetrieveAsIfPublished = false
+                })).AttributeMetadata;
+            } catch (Exception) {
+                // Not found, or the lookup itself failed (including throttling): deny either way.
+                // The denial lists the request's columns, so the unread one is visible there.
+            }
+            Policy.Require(attribute != null);
+            bool? valid = create ? attribute.IsValidForCreate : attribute.IsValidForUpdate;
+            Policy.Require(valid.HasValue);
+            writable = valid.Value;
+            Writable[cacheKey] = writable;
+            return writable;
         }
         void Only(params string[] fields)
         {
@@ -703,7 +750,10 @@ namespace DecisionFlow
                 // application from the group, so the app can read back what it created (2026-12-16).
                 Share(row, new EntityReference("systemuser", Id(row, Decider)), true);
                 var option = Get("ds_decisionoption", Id(row, "ds_decisionoptionid"));
-                bool returned = option.GetAttributeValue<string>("ds_name") == "差し戻し";
+                // Re-checked here: the option may have been renamed after PreOperation read it.
+                var outcome = Outcome(option);
+                Policy.Require(outcome != null);
+                bool returned = outcome == SendBack;
                 var patch = new Entity(App, parentId);
                 patch["ds_stage"] = new OptionSetValue(returned ? Policy.Draft : Policy.Decided);
                 if (returned) {
@@ -752,8 +802,9 @@ namespace DecisionFlow
                     Only("ds_name", "ds_rationale", "ds_decidedat",
                          "ds_decisionoptionid", "ds_applicationid", Decider);
                     Policy.Require(policy.Decide && Id(row, Decider) == actor && Id(app, "createdby") != actor &&
-                        !String.IsNullOrWhiteSpace(row.GetAttributeValue<string>("ds_rationale")) &&
-                        Choice(Get("ds_decisionoption", Id(row, "ds_decisionoptionid")), "statecode") == 0);
+                        !String.IsNullOrWhiteSpace(row.GetAttributeValue<string>("ds_rationale")));
+                    var chosen = Get("ds_decisionoption", Id(row, "ds_decisionoptionid"));
+                    Policy.Require(Choice(chosen, "statecode") == 0 && Outcome(chosen) != null);
                     row["ds_decidedat"] = DateTime.UtcNow;
                     break;
                 default:

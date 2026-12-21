@@ -14,6 +14,10 @@ import { Textarea } from "./ui/textarea"
 import { Combobox } from "./ui/combobox"
 import { FormColumns, FormSection } from "./form-modal"
 
+// The approval plugin reads a group's members in one page and denies beyond 5,000 (Dataverse's
+// page limit), so warn well before that (2026-12-21, help-limits).
+const MEMBER_WARNING = 4000
+
 export function GroupAdmin() {
   const {data} = useDecisionFlowData()
   const groups = data?.approvalGroups ?? []
@@ -98,6 +102,10 @@ export function GroupAdmin() {
         </p>}
 
         <FormSection title="承認メンバー" description="承認メンバーは、このグループに提出された過去の申請も閲覧できます。">
+          {group.approverIds.length > MEMBER_WARNING && <p role="status" className="flex items-start gap-2 rounded-lg border p-3 text-sm">
+            <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true"/>
+            承認メンバーが {group.approverIds.length.toLocaleString()} 人います。5,000 人を超えると、このグループの操作が拒否されます。グループを分けてください。
+          </p>}
           <ul className="divide-y rounded-lg border">
             {group.approverIds.map(id=><li key={id} className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-4 py-2">
               <span className="min-w-0 break-words">{userName(id)}</span>

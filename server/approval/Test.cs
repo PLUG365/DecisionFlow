@@ -288,6 +288,12 @@ internal static class Test
             Reject(() => Run("Create", NewCategory(Guid.NewGuid()), admin));
             Reject(() => Run("Create", NewCategory(group, "ownerid", Ref("systemuser", rival)), lead));
             Reject(() => Run("Create", NewCategory(group, "ds_accesslock", "x"), lead));
+            // 2026-12-21: only columns a client cannot write are ignored. Writable extras, columns
+            // whose metadata cannot be read, and non-default state are still denied.
+            Reject(() => Run("Create", NewCategory(group, "overriddencreatedon", DateTime.UtcNow), lead));
+            Reject(() => Run("Create", NewCategory(group, "importsequencenumber", 1), lead));
+            Reject(() => Run("Create", NewCategory(group, "unknowncolumn", "x"), lead));
+            Reject(() => Run("Create", NewCategory(group, "statecode", new OptionSetValue(1)), lead));
             Check(db.Children("ds_category", "ds_approvalgroupid", group) == mine + 3);
 
             // The internal seeding path cannot be claimed by a client or by SYSTEM with another tag.
@@ -302,10 +308,25 @@ internal static class Test
             var editable = db.First("ds_category", "ds_approvalgroupid", rivalGroup);
             Run("Update", Rule(editable, "総務の規程v2"), rival);
             Run("Update", Rule(editable, "総務の規程v3"), admin);
+            // Metadata is per message: overriddencreatedon is writable on Create (denied above)
+            // but not on Update, where it is ignored. A column writable on Update is still denied.
+            var stampedRule = Rule(editable, "総務の規程v4");
+            stampedRule["overriddencreatedon"] = DateTime.UtcNow;
+            Run("Update", stampedRule, admin);
+            var zoneRule = Rule(editable, "総務の規程v5");
+            zoneRule["utcconversiontimezonecode"] = 1;
+            Reject(() => Run("Update", zoneRule, admin));
+            // Looked-up answers are cached: repeating the same requests reads no more metadata.
+            int reads = db.MetadataReads;
+            var again = Rule(editable, "総務の規程v6");
+            again["overriddencreatedon"] = DateTime.UtcNow;
+            Run("Update", again, admin);
+            Reject(() => Run("Create", NewCategory(group, "overriddencreatedon", DateTime.UtcNow), lead));
+            Check(db.MetadataReads == reads);
             Reject(() => Run("Update", Rule(editable, "改変"), lead));
             Reject(() => Run("Update", Rule(editable, "改変"), second));
             Reject(() => Run("Update", Rule(editable, "改変"), author));
-            Check(Row("ds_category", editable).GetAttributeValue<string>("ds_regulationtext") == "総務の規程v3");
+            Check(Row("ds_category", editable).GetAttributeValue<string>("ds_regulationtext") == "総務の規程v6");
             var off = Patch("ds_category", editable);
             off["statecode"] = new OptionSetValue(1);
             off["statuscode"] = new OptionSetValue(2);
@@ -407,6 +428,15 @@ internal static class Test
             var otherColumn = Patch("ds_application", app);
             otherColumn["ds_body"] = "書き換え";
             Reject(() => db.Send("Update", otherColumn, FakeDb.System, 2, null, appTag));
+            // A client-writable platform column is not internal, even on a tagged SYSTEM write.
+            var writableExtra = Patch("ds_application", app);
+            writableExtra["ds_stage"] = new OptionSetValue(Policy.Decided);
+            writableExtra["utcconversiontimezonecode"] = 1;
+            Reject(() => db.Send("Update", writableExtra, FakeDb.System, 2, null, appTag));
+            // The unit stamped with an owner change still passes only together with ownerid.
+            var unitWithStamp = Patch("ds_application", app);
+            unitWithStamp["owningbusinessunit"] = Ref("businessunit", FakeDb.Unit);
+            Reject(() => db.Send("Update", unitWithStamp, FakeDb.System, 2, null, appTag));
             var firstPost = Message(app, author, 100000000);
             Reject(() => db.Send("Delete", Patch("ds_message", firstPost), FakeDb.System, 2, null,
                 Operation.InternalTag("ds_message", firstPost)));
@@ -574,8 +604,14 @@ internal static class Test
             Message(app, lead, 100000000);
             Reject(() => Message(app, outsider, 100000000));
 
+            // 2026-12-21 decision: an option outside the three standard names is refused rather
+            // than silently treated as final; surrounding spaces do not change the meaning.
+            var pending = db.Seed("ds_decisionoption", "ds_name", "保留");
+            Reject(() => Decide(app, second, pending));
+            Check(Row("ds_application", app).GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Submitted);
+            var spacedSendBack = db.Seed("ds_decisionoption", "ds_name", " 差し戻し ");
             // Sending back clears the submitted regulation and withdraws group access.
-            var sentBack = Decide(app, second, sendBack);
+            var sentBack = Decide(app, second, spacedSendBack);
             var returned = Row("ds_application", app);
             Check(returned.GetAttributeValue<OptionSetValue>("ds_stage").Value == Policy.Draft);
             Check(returned.GetAttributeValue<string>("ds_regulationsnapshot") == null);
@@ -1002,6 +1038,9 @@ internal static class Test
             target["modifiedby"] = who;
             target["modifiedon"] = DateTime.UtcNow;
             target["modifiedonbehalfby"] = null;
+            // 2026-12-21: an environment may stamp columns nobody has seen yet, on Create and
+            // Update. This one is not client-writable (see Metadata), so every scenario must pass.
+            target["platformstamp"] = 1;
             // Observed in DevTest 2026-12-16: an owner change also carries the new owner's
             // business unit in the PreOperation Target (owninguser/owningteam are not added).
             if (message == "Update" && target.Contains("ownerid") && !target.Contains("owningbusinessunit"))
@@ -1129,8 +1168,30 @@ internal static class Test
             }
             return new EntityCollection(result.Select(Clone).ToList()) { MoreRecords = false };
         }
+        // Column metadata as DevTest reports it (2026-12-21), plus one platform-only column no
+        // environment has shown yet. Anything else is "not found", which the plugin must deny.
+        static readonly Dictionary<string, bool[]> Metadata = new Dictionary<string, bool[]> {
+            { "platformstamp", new[] { false, false } },
+            { "overriddencreatedon", new[] { true, false } },
+            { "importsequencenumber", new[] { true, false } },
+            { "utcconversiontimezonecode", new[] { true, true } },
+        };
+        internal int MetadataReads;
+
         public OrganizationResponse Execute(OrganizationRequest request)
         {
+            var attribute = request as Microsoft.Xrm.Sdk.Messages.RetrieveAttributeRequest;
+            if (attribute != null) {
+                MetadataReads++;
+                bool[] valid;
+                if (!Metadata.TryGetValue(attribute.LogicalName, out valid))
+                    throw new System.ServiceModel.FaultException<OrganizationServiceFault>(new OrganizationServiceFault(), "Attribute not found");
+                var found = new Microsoft.Xrm.Sdk.Messages.RetrieveAttributeResponse();
+                found.Results["AttributeMetadata"] = new Microsoft.Xrm.Sdk.Metadata.AttributeMetadata {
+                    LogicalName = attribute.LogicalName, IsValidForCreate = valid[0], IsValidForUpdate = valid[1],
+                };
+                return found;
+            }
             var lookup = request as RetrieveSharedPrincipalsAndAccessRequest;
             if (lookup != null) {
                 var prefix = lookup.Target.LogicalName + ":" + lookup.Target.Id + ":";

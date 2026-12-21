@@ -1,6 +1,7 @@
 import { getClient } from "@microsoft/power-apps/data";
 import { dataSourcesInfo } from "../../.power/schemas/appschemas/dataSourcesInfo";
 import { isPermissionDeniedError } from "@/lib/operation-error";
+import { readAllPages } from "./paging";
 import type { AiDecisionRecord } from "@/types/decisionflow";
 
 // AI decisions are readable by the approval group only (2026-12-16 decision). The approval
@@ -15,7 +16,10 @@ const table = "ds_aidecisions";
 export async function listAiDecisions(): Promise<AiDecisionRecord[] | null> {
   let result;
   try {
-    result = await client.retrieveMultipleRecordsAsync<AiDecisionRecord>(table, { orderBy: ["createdon desc"] });
+    result = await readAllPages<AiDecisionRecord>(
+      (options) => client.retrieveMultipleRecordsAsync<AiDecisionRecord>(table, options),
+      { orderBy: ["createdon desc"] },
+    );
   } catch (error) {
     if (isPermissionDeniedError(error)) return null;
     throw error;

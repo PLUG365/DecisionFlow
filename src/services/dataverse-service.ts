@@ -1,5 +1,6 @@
 import { getContext } from "@microsoft/power-apps/app";
 import type { IOperationResult } from "@microsoft/power-apps/data";
+import { readAllPages } from "./paging";
 
 import { Ds_applicationresourcesService } from "@/generated/services/Ds_applicationresourcesService";
 import { Ds_applicationsService } from "@/generated/services/Ds_applicationsService";
@@ -173,7 +174,7 @@ export const DataverseService = {
    */
   async getDelegationHistories(): Promise<DelegationHistoryFetch> {
     try {
-      const result = await Ds_delegationhistoriesService.getAll({
+      const result = await readAllPages((options) => Ds_delegationhistoriesService.getAll(options), {
         orderBy: ["ds_processedat desc", "createdon desc"],
       });
       if (result.success) {
@@ -242,14 +243,14 @@ export const DataverseService = {
 
   async getApplications(): Promise<Application[]> {
     return requireData(
-      await Ds_applicationsService.getAll({ orderBy: ["createdon desc"] }),
+      await readAllPages((options) => Ds_applicationsService.getAll(options), { orderBy: ["createdon desc"] }),
       "getApplications",
     ) as Application[];
   },
 
   async getCategories(): Promise<Category[]> {
     return requireData(
-      await Ds_categoriesService.getAll({
+      await readAllPages((options) => Ds_categoriesService.getAll(options), {
         orderBy: ["ds_sortorder asc", "ds_name asc"],
       }),
       "getCategories",
@@ -258,7 +259,7 @@ export const DataverseService = {
 
   async getDecisionOptions(): Promise<DecisionOption[]> {
     return requireData(
-      await Ds_decisionoptionsService.getAll({
+      await readAllPages((options) => Ds_decisionoptionsService.getAll(options), {
         orderBy: ["ds_sortorder asc", "ds_name asc"],
       }),
       "getDecisionOptions",
@@ -270,14 +271,14 @@ export const DataverseService = {
       ? `_ds_applicationid_value eq ${applicationId}`
       : undefined;
     return requireData(
-      await Ds_messagesService.getAll({ filter, orderBy: ["createdon desc"] }),
+      await readAllPages((options) => Ds_messagesService.getAll(options), { filter, orderBy: ["createdon desc"] }),
       "getMessages",
     ) as Message[];
   },
 
   async getMentions(): Promise<Mention[]> {
     return requireData(
-      await Ds_mentionsService.getAll({ orderBy: ["createdon desc"] }),
+      await readAllPages((options) => Ds_mentionsService.getAll(options), { orderBy: ["createdon desc"] }),
       "getMentions",
     ) as Mention[];
   },
@@ -287,7 +288,7 @@ export const DataverseService = {
       ? `_ds_applicationid_value eq ${applicationId}`
       : undefined;
     return requireData(
-      await Ds_participantsService.getAll({
+      await readAllPages((options) => Ds_participantsService.getAll(options), {
         filter,
         orderBy: ["createdon desc"],
       }),
@@ -300,7 +301,7 @@ export const DataverseService = {
       ? `_ds_applicationid_value eq ${applicationId}`
       : undefined;
     return requireData(
-      await Ds_decisionsService.getAll({
+      await readAllPages((options) => Ds_decisionsService.getAll(options), {
         filter,
         orderBy: ["ds_decidedat desc", "createdon desc"],
       }),
@@ -313,7 +314,7 @@ export const DataverseService = {
       ? `_ds_applicationid_value eq ${applicationId}`
       : undefined;
     return requireData(
-      await Ds_applicationresourcesService.getAll({
+      await readAllPages((options) => Ds_applicationresourcesService.getAll(options), {
         filter,
         orderBy: ["createdon desc"],
       }),
@@ -323,7 +324,7 @@ export const DataverseService = {
 
   async getSystemUsers(): Promise<SystemUser[]> {
     return requireData(
-      await SystemusersService.getAll({
+      await readAllPages((options) => SystemusersService.getAll(options), {
         select: [
           "systemuserid",
           "fullname",
@@ -339,7 +340,7 @@ export const DataverseService = {
 
   async getDeciders(): Promise<SystemUser[]> {
     return requireData(
-      await SystemusersService.getAll({
+      await readAllPages((options) => SystemusersService.getAll(options), {
         select: [
           "systemuserid",
           "fullname",
@@ -839,7 +840,7 @@ export const DataverseService = {
     const ids = applicationIds.filter((id) => GUID_PATTERN.test(id));
     if (ids.length === 0) return [];
     return requireData(
-      await Ds_decisionsService.getAll({
+      await readAllPages((options) => Ds_decisionsService.getAll(options), {
         filter: ids.map((id) => `_ds_applicationid_value eq ${id}`).join(" or "),
         orderBy: ["ds_decidedat desc"],
       }),

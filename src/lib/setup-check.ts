@@ -3,7 +3,10 @@ import {
   APP_BASE_URL_ENV_VAR_NAME,
   type AppBaseUrlStatus,
 } from "@/lib/app-base-url";
-import { FIXED_DECISION_OPTION_NAMES } from "@/lib/decision-options";
+import {
+  FIXED_DECISION_OPTION_NAMES,
+  isFixedDecisionOptionName,
+} from "@/lib/decision-options";
 import type {
   ApprovalGroup,
   Category,
@@ -60,8 +63,22 @@ export function evaluateSetupChecks(input: {
   const missingOptions = FIXED_DECISION_OPTION_NAMES.filter(
     (name) => !optionNames.has(name),
   );
+  // 承認プラグインは標準の3つ以外の名前で判断させない（2026-12-21）。名前で差し戻しを
+  // 見分けているため、名前を変えた選択肢を黙って「判断済み」にしないようにしている。
+  const extraOptions = [...optionNames].filter(
+    (name) => !isFixedDecisionOptionName(name),
+  );
   items.push(
-    missingOptions.length === 0
+    missingOptions.length === 0 && extraOptions.length > 0
+      ? {
+          id: "decision-options",
+          title: "判断選択肢（承認・却下・差し戻し）",
+          status: "warning",
+          summary: `標準外の選択肢があります: ${extraOptions.join("、")}`,
+          actionHint:
+            "標準外の選択肢では判断できません（保存時にエラーになります）。名前を「承認」「却下」「差し戻し」のどれかに戻してください。",
+        }
+      : missingOptions.length === 0
       ? {
           id: "decision-options",
           title: "判断選択肢（承認・却下・差し戻し）",
@@ -72,7 +89,9 @@ export function evaluateSetupChecks(input: {
           id: "decision-options",
           title: "判断選択肢（承認・却下・差し戻し）",
           status: "error",
-          summary: `不足しています: ${missingOptions.join("、")}`,
+          summary:
+            `不足しています: ${missingOptions.join("、")}` +
+            (extraOptions.length > 0 ? `（標準外: ${extraOptions.join("、")}）` : ""),
           actionHint:
             "管理者がアプリを再読み込みすると不足分を自動作成します。解消しない場合は権限を確認してください。",
         },
