@@ -899,3 +899,19 @@ describe("DataverseService.getData", () => {
     });
   });
 });
+
+describe("decider lookup", () => {
+  beforeEach(() => {
+    getSystemUsers.mockReset().mockResolvedValue({ success: true, data: [] });
+  });
+
+  it("finds deciders by the ds_Decider role, direct or through any team, not by a team name", async () => {
+    const { DataverseService, HAS_DECIDER_ROLE } = await import("./dataverse-service");
+    await DataverseService.getDeciders();
+    const [{ filter }] = getSystemUsers.mock.calls[0];
+    expect(filter).toBe(`isdisabled eq false and ${HAS_DECIDER_ROLE}`);
+    expect(HAS_DECIDER_ROLE).toContain("systemuserroles_association/any(r: r/name eq 'ds_Decider')");
+    expect(HAS_DECIDER_ROLE).toContain("teamroles_association/any(r: r/name eq 'ds_Decider')");
+    expect(HAS_DECIDER_ROLE).not.toContain("DecisionFlow-Deciders");
+  });
+});

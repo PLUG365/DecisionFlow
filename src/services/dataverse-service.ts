@@ -69,6 +69,14 @@ export type DelegationRequestOutcome = {
 };
 
 const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * 判断者＝`ds_Decider` を持つ人。本人に直接付けた場合と、ロール付きのチーム（種類は問わない）
+ * 経由の両方を数える。特定のチーム名（旧 `DecisionFlow-Deciders`）には依存しない。
+ * 入れ子の any は 2026-12-21 に DevTest の Web API で通ることを確認した。
+ */
+export const HAS_DECIDER_ROLE =
+  "(systemuserroles_association/any(r: r/name eq 'ds_Decider') or " +
+  "teammembership_association/any(t: t/teamroles_association/any(r: r/name eq 'ds_Decider')))";
 type CreateMessage = Partial<Message> & Pick<Message, "ds_name">;
 type CreateMention = Partial<Mention> & Pick<Mention, "ds_name"> & {
   groupId: string | undefined;
@@ -338,8 +346,7 @@ export const DataverseService = {
           "internalemailaddress",
           "azureactivedirectoryobjectid",
         ],
-        filter:
-          "isdisabled eq false and teammembership_association/any(t: t/name eq 'DecisionFlow-Deciders')",
+        filter: `isdisabled eq false and ${HAS_DECIDER_ROLE}`,
         orderBy: ["fullname asc"],
       }),
       "getDeciders",
@@ -485,7 +492,7 @@ export const DataverseService = {
       const matched = requireData(
         await SystemusersService.getAll({
           select: ["systemuserid"],
-          filter: `systemuserid eq ${userId} and (systemuserroles_association/any(r: r/name eq 'ds_Decider') or teammembership_association/any(t: t/name eq 'DecisionFlow-Deciders'))`,
+          filter: `systemuserid eq ${userId} and ${HAS_DECIDER_ROLE}`,
           top: 1,
         }),
         "isCurrentUserDecider",
