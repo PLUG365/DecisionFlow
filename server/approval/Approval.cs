@@ -130,7 +130,11 @@ namespace DecisionFlow
         }
         // The platform stamps these into Target before PreOperation, so their presence says
         // nothing about the client (observed in DevTest, 2026-12-15). A client cannot set them.
-        static readonly string[] Stamped = { "createdby", "createdon", "modifiedby", "modifiedon", "modifiedonbehalfby" };
+        // createdonbehalfby appeared on Create in a customer environment (2026-12-21), including
+        // SYSTEM-seeded categories; like modifiedonbehalfby it is platform-only.
+        static readonly string[] Stamped = {
+            "createdby", "createdon", "createdonbehalfby", "modifiedby", "modifiedon", "modifiedonbehalfby"
+        };
         // Setting a user-local date column also stamps the time zone rule version into Target
         // (observed in DevTest 2026-12-16), so that key passes only together with such a date.
         // It only affects how that record's dates are converted, never access.

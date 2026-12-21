@@ -1009,6 +1009,9 @@ internal static class Test
             if (message != "Create") return;
             target["createdby"] = who;
             target["createdon"] = DateTime.UtcNow;
+            // Observed in a customer environment 2026-12-21 (not in DevTest): Create also stamps
+            // createdonbehalfby, including the plugin's own SYSTEM-seeded categories.
+            target["createdonbehalfby"] = null;
             if (!target.Contains("ownerid")) target["ownerid"] = who;
             target["owninguser"] = new EntityReference("systemuser", Key(target["ownerid"]));
             if (!target.Contains("owningbusinessunit")) target["owningbusinessunit"] = new EntityReference("businessunit", Unit);
